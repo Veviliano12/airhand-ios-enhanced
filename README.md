@@ -15,28 +15,59 @@ The same program is both the **host** (the device being controlled) and the **co
 > [!NOTE]
 > **Work in progress (0.4.1).** Build the relay, clients and web service from the same v10 revision; earlier builds cannot be mixed. Video uses one QUIC stream per frame. [Protocol versions](docs/development.md#protocol-versions)
 
-## ✨ iOS + macOS UX Enhanced Edition (Fork of [sqlpxc/airhand](https://github.com/sqlpxc/airhand))
+## ✨ Built for Vibe Coding on the Go: Mac + iPhone Remote Workstation (Fork of [sqlpxc/airhand](https://github.com/sqlpxc/airhand))
 
-100% protocol-compatible with upstream Airhand v10 hosts and relays (extensions use high CBOR tags silently skipped by legacy peers), adding major ergonomic upgrades for **iPhone / iPad** remote control and **macOS on-the-go clamshell usage**:
+> **Why we built this edition:**
+> When you're Vibe Coding with AI agents, the most frustrating moments happen when **you need to step away while your agent is still building/testing, or when you're reviewing UI from your phone**:
+> - **Need to leave now, but your AI agent is still running?** Normally you have to sit and wait — closing the Mac lid kills Wi-Fi and suspends the task.
+> - **Spot a UI bug while reviewing on your iPhone?** Without a physical keyboard you can't hit screenshot shortcuts, and circling bugs with a remote trackpad cursor is painful.
+> - **Want to peek at your desk, hardware rig, or room remotely?** Opening Photo Booth clutters your Mac workspace.
 
-- **★ Battery Lid-Awake (On the Go · Mac + iOS Synced)**:
-  - Menu bar **「★ Battery Lid-Awake (On the Go)」** toggle on macOS, mirrored inside the iPhone floating drawer with live Mac battery % and AC/battery status.
-  - Enables `SleepDisabled=1` (via passwordless `/usr/local/bin/macawake` if installed, or native macOS admin/Touch ID `pmset`) AND pre-stages Airhand's mirrored virtual display even on battery — so closing the lid while walking around keeps tasks running with a live, non-black remote screen. Auto-disables at ≤ 20% unplugged battery or on app exit.
-- **macOS Spaces–style Multi-Display Switching**: 1:1 interactive two-finger horizontal swipe with live cached desktop snapshots, mid-gesture cancel-and-snap-back, and flicker-free keyframe handoff — paired with an unobtrusive **20pt persistent top nano pill** with critically-damped spring transitions.
-- **Floating Landscape Obsidian Drawer**: Replaces the obstructive fullscreen landscape sheet with a sleek right-side floating glass drawer (Dynamic Island–aware, mathematically centered cards across all subpages) while keeping the remote desktop visible on the left.
-- **Refined Remote Keyboard UX**: Full-size non-shrinking remote canvas when the keyboard opens, high-contrast 44pt single-row keycap dock (repeatable arrows/backspace/delete, one-tap combos, single-row compose bar), **I-Beam–aware 3-finger open**, and **tap-blank-area to dismiss**.
-- **One-Command Personal Apple ID Deploy & AI-Ready Docs**: Run `./ios/scripts/deploy-iphone.sh` with any free Apple ID (no paid developer account required), or grab the unsigned `.ipa` from [GitHub Releases](https://github.com/Veviliano12/airhand-ios-enhanced/releases) to sideload without a Mac. See [iOS UX Guide (ZH)](docs/ios-ux-guide.zh-CN.md) and [AGENTS.md](AGENTS.md) for architecture and engineering notes.
+100% protocol-compatible with upstream Airhand v10 hosts and relays (all new control messages use high CBOR tags silently skipped by legacy peers), adding **3 Vibe Coding superpowers** plus **native iOS ergonomic polish**:
 
-> 🎬 **Interactive Demos**
+### 🔥 Three Core Vibe Coding Superpowers
 
-#### 1. Remote Keyboard Input & Tap-Blank-to-Dismiss
+1. **⚡ Lid-Closed On the Go (`合盖随身走` · Mac + iOS Synced)**
+   - **Pain point solved**: Your AI agent is mid-build/mid-refactor, and you have to leave right now.
+   - **How it works**: Connect your Mac to Wi-Fi or your phone's hotspot, toggle **`★ Lid-Closed On the Go`** in the Mac menu bar (shows live `⚡ 12m` elapsed timer) or from your iPhone drawer, unplug power, **close the lid and walk away**!
+   - **Under the hood**: Enables `SleepDisabled=1` AND pre-stages Airhand's virtual display even on battery so background tasks stay online and your phone gets an instant, crisp live desktop (zero black screen). Auto-disables at ≤ 20% unplugged battery or on app quit; toggle off from your phone anytime before placing the Mac into a closed bag.
+
+<p align="center"><img src="assets/demos/lid-closed-go.gif" width="760" alt="Lid-Closed On the Go Demo"></p>
+
+2. **✂️ Double-Tap Quick Screenshot & Finger Annotation → Smart Auto-Paste to AI**
+   - **Pain point solved**: Reviewing a page remotely on your iPhone with no keyboard — circling a bug and sending it to your AI chat on Mac used to take 6 clumsy steps.
+   - **How it works**: **Double-tap the floating button** (or tap "Screenshot" in the menu) → **0ms instant frame freeze** → circle, box, arrow, or crop directly with your finger → tap the single **`Copy`** button!
+   - **Smart paste**: Copies crisp PNG straight into macOS `NSPasteboard`, and checks macOS Accessibility (`AXUIElement`) — **if a text input (AI chat box) is focused on Mac, it automatically pastes (`⌘V`) it right in**; otherwise it stays cleanly in your Mac clipboard.
+
+<p align="center"><img src="assets/demos/quick-screenshot.gif" width="760" alt="Quick Screenshot and Smart Paste Demo"></p>
+
+3. **📷 Headless Remote Mac Camera inside Multi-Display Spaces (`[ 1 ] [ 2 ] [ 3 ] [ 📷 ]`)**
+   - **Pain point solved**: Checking your desk, room, or hardware setup remotely without popping any preview window onto your Mac desktop.
+   - **How it works**: Toggle **Camera** in the iPhone drawer and it mounts as the **N+1th virtual screen** in your top nano pill (`[ 1 ] [ 2 ] [ 3 ] [ 📷 ]`). **Two-finger swipe horizontally** to glide seamlessly between your Mac desktops and live Mac camera!
+   - **On-demand privacy & battery**: Zero preview window on Mac (AVFoundation NV12 zero-copy straight into VideoToolbox). Swiping back to a desktop **automatically stops the Mac camera hardware** (turning off the green LED) while keeping `[ 📷 ]` pinned for instant swipe-back; fully respects macOS Camera TCC permission, hardware LED, and includes a one-click stop item in the Mac menu bar.
+
+<p align="center"><img src="assets/demos/remote-camera-space.gif" width="760" alt="Remote Camera in Multi-Display Demo"></p>
+
+### 💎 Native iOS Ergonomic Polish
+
+- **Tap-Input Auto-Keyboard & Non-Shrinking Floating KeyBar**: Single-tapping any text field (accurate macOS Retina I-Beam detection) opens the keyboard automatically — no extra 3-finger tap required. Remote canvas never shrinks; high-contrast 44pt single-row keycap dock + tap-blank-area to dismiss.
+- **macOS Spaces–Style Multi-Display Switching**: 1:1 interactive two-finger horizontal swipe with cached snapshots, mid-gesture cancel-and-snap-back, and a 20pt persistent top nano pill.
+- **Floating Landscape Obsidian Drawer**: Dynamic Island–aware floating rounded drawer with mathematically symmetric cards, **3-section grouped tiles** (Quick Actions / Device & Media / Session), zero-jump custom subpage headers, and auto-hidden remote cursor while open.
+- **One-Command Personal Apple ID Deploy**: Run `./ios/scripts/deploy-iphone.sh` with any free Apple ID, or download prebuilt unsigned `.ipa` and `macOS arm64 .dmg` from [GitHub Releases](https://github.com/Veviliano12/airhand-ios-enhanced/releases). See [UX Guide (ZH)](docs/ios-ux-guide.zh-CN.md) and [AGENTS.md](AGENTS.md).
+
+<details>
+<summary>🎬 More Interactive iOS UX Demos (Keyboard / Multi-Display / Floating Drawer)</summary>
+
+#### Remote Keyboard Input & Tap-Blank-to-Dismiss
 <p align="center"><img src="assets/demos/keyboard-ux.gif" width="760" alt="Remote Keyboard UX"></p>
 
-#### 2. macOS Spaces–Style Multi-Display Switching
+#### macOS Spaces–Style Multi-Display Switching
 <p align="center"><img src="assets/demos/multi-display.gif" width="760" alt="Multi-Display Switching"></p>
 
-#### 3. Floating Landscape Obsidian Drawer
+#### Floating Landscape Obsidian Drawer
 <p align="center"><img src="assets/demos/landscape-drawer.gif" width="760" alt="Floating Landscape Drawer"></p>
+
+</details>
 
 ## Performance
 

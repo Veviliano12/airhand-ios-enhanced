@@ -19,6 +19,7 @@
 //! Windows、X11 自己画（[`overlay`]）。macOS 由系统画（ScreenCaptureKit 的 `showsCursor`），一路采集只能有一种：
 //! 要不要光标也算进"同一种画面"里，各开一路。
 
+pub mod camera;
 #[cfg(windows)]
 mod dxgi;
 // macOS 由系统画光标，用不到；Linux 只用彩色的（黑白、带掩码的是 Windows 的格式）
@@ -63,6 +64,9 @@ impl GpuFrame {
     }
 }
 
+/// 保留采集源编号：远程摄像头画面（与真实显示器序号 0..N 隔离，不出现在 displays 列表里）
+pub const CAMERA_SOURCE: u8 = u8::MAX;
+
 /// 每打开一次采集换一个编号（[`GpuFrame::source`]）：GPU 上的画面只能交给同一个设备上建的编码器
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub(crate) fn next_source() -> u64 {
@@ -97,7 +101,7 @@ impl Frame {
         }
     }
 
-    fn empty(width: u32, height: u32) -> Self {
+    pub(super) fn empty(width: u32, height: u32) -> Self {
         Self {
             width,
             height,
@@ -681,6 +685,9 @@ fn open(index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<B
 
 #[cfg(target_os = "macos")]
 fn open(index: u8, fps: u8, max_short: u16, cursor: bool) -> anyhow::Result<Box<dyn Capturer>> {
+    if index == CAMERA_SOURCE {
+        return Ok(Box::new(camera::CameraCapturer::open(max_short)?));
+    }
     Ok(Box::new(sck::SckCapturer::open(
         index, fps, max_short, cursor,
     )?))

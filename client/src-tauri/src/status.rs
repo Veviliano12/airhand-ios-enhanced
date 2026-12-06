@@ -97,6 +97,9 @@ pub struct HostStatus {
     /// ★ 电池合盖不休眠已开启时长（如 `<1m` / `12m`，用于在 Mac 顶部菜单栏直观显示 `⚡ <1m`）
     #[serde(default)]
     pub battery_awake_elapsed: Option<String>,
+    /// 远程摄像头是否正在传输（为 true 时在 Mac 托盘显示提醒并提供一键关闭）
+    #[serde(default)]
+    pub camera_active: bool,
 }
 
 impl Default for HostStatus {
@@ -112,6 +115,7 @@ impl Default for HostStatus {
             prevent_sleep: None,
             battery_awake: None,
             battery_awake_elapsed: None,
+            camera_active: false,
         }
     }
 }

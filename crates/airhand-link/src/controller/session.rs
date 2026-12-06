@@ -311,6 +311,12 @@ pub enum SessionEvent {
         battery_pct: Option<u8>,
         error: Option<String>,
     },
+    /// 被控端远程摄像头画面状态
+    Camera {
+        available: bool,
+        on: bool,
+        error: Option<String>,
+    },
     /// `retry=false` 表示对方主动断开，不应自动重连
     Closed { reason: Problem, retry: bool },
 }
@@ -816,6 +822,17 @@ pub(super) async fn run(
                         on,
                         on_ac,
                         battery_pct,
+                        error,
+                    });
+                }
+                HostMsg::Camera {
+                    available,
+                    on,
+                    error,
+                } => {
+                    let _ = out.event(SessionEvent::Camera {
+                        available,
+                        on,
                         error,
                     });
                 }

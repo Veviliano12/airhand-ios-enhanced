@@ -77,6 +77,7 @@ impl Place {
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
             | HostMsg::BatteryAwake { .. }
+            | HostMsg::Camera { .. }
             | HostMsg::Files(_) => queued(None),
         }
     }

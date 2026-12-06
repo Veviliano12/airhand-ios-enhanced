@@ -210,6 +210,8 @@ impl Platform for Phone {
             // 手机没有防窥模式：不发 HostMsg::Privacy，控制端不会显示这个开关
             Request::Privacy(_) => {}
             Request::BatteryAwake(_) => {}
+            Request::Camera(_) => {}
+            Request::ClipboardImage { .. } => {}
         }
         Ok(())
     }

@@ -234,9 +234,13 @@ struct Desktop {
     privacy_changes: watch::Receiver<Privacy>,
     display_changes: watch::Receiver<u64>,
     battery_awake_changes: watch::Receiver<super::power::BatteryAwakeState>,
+    /// 本机托盘点击"立即关闭远程摄像头"时触发
+    camera_stop: watch::Receiver<u64>,
     /// 告诉过控制端的防窥状态（一样的不再发）
     privacy_sent: Option<Privacy>,
     battery_awake_sent: Option<super::power::BatteryAwakeState>,
+    /// 当前是否处于远程摄像头画面模式（受控端不显示任何本地窗口）
+    camera_on: bool,
     /// 控制端在握手里要了防窥模式：确认了握手才打开（重放的握手消息不能让本机黑屏）
     privacy_at_start: bool,
     /// 会话期间不熄屏、不睡眠
@@ -305,6 +309,8 @@ enum Tick {
     Privacy,
     /// macOS 电池合盖不休眠（带着走模式）的状态或电量变了
     BatteryAwake,
+    /// 本机托盘要求立即关闭远程摄像头传输
+    CameraStop,
     /// 该看看是不是走 Wi-Fi、AWDL 开着了（macOS）
     Awdl,
 }
@@ -343,9 +349,11 @@ impl Desktop {
             privacy_changes: screens.privacy_changes(),
             display_changes: screens.display_changes(),
             battery_awake_changes: super::power::battery_awake_changes(),
+            camera_stop: capture::camera::stop_signals(),
             screens,
             privacy_sent: None,
             battery_awake_sent: None,
+            camera_on: false,
             privacy_at_start: false,
             _awake: None,
             #[cfg(target_os = "macos")]
@@ -392,6 +400,82 @@ impl Desktop {
             error: st.error.clone(),
         })?;
         self.battery_awake_sent = Some(st);
+        Ok(())
+    }
+
+    /// 告诉控制端远程摄像头当前可用性与开关状态（仅 macOS 发送）
+    fn send_camera(&self, available: bool, on: bool, error: Option<String>) -> Result<()> {
+        if !cfg!(target_os = "macos") {
+            return Ok(());
+        }
+        self.out.send(&HostMsg::Camera {
+            available,
+            on,
+            error,
+        })?;
+        Ok(())
+    }
+
+    /// 切到远程摄像头画面（第 0 路换为 CAMERA_SOURCE，停掉其余桌面编码管线）
+    async fn start_camera(&mut self) -> Result<()> {
+        if self.camera_on {
+            self.send_camera(true, true, None)?;
+            return Ok(());
+        }
+        let check = tokio::task::spawn_blocking(capture::camera::ensure_permission)
+            .await
+            .unwrap_or(Err("camera_error"));
+        if let Err(err) = check {
+            let avail = err != "no_camera";
+            self.send_camera(avail, false, Some(err.to_string()))?;
+            return Ok(());
+        }
+        self.injector.release_all();
+        for (stream, slot) in self.pipelines.iter_mut().enumerate() {
+            if let Some(p) = slot.take() {
+                p.stop().await;
+                if let Some(f) = self.flows.get(stream as u8) {
+                    f.stopped();
+                }
+            }
+        }
+        self.camera_on = true;
+        self.cursor.lock().unwrap().set_streams(1);
+        let mut cam_settings = self.settings;
+        cam_settings.fps = cam_settings.fps.clamp(15, 30);
+        cam_settings.draw_cursor = false;
+        self.pipelines[0] = Some(Pipeline::start(pipeline::Config {
+            stream: 0,
+            display: capture::CAMERA_SOURCE,
+            settings: cam_settings,
+            video: self.video[0].clone(),
+            out: self.out.clone(),
+            flow: self.flows.get(0).expect("stream 0").clone(),
+            cursor: self.cursor.clone(),
+        }));
+        info!(session_id = self.session_id, "remote camera stream started");
+        self.send_camera(true, true, None)?;
+        Ok(())
+    }
+
+    /// 退出远程摄像头画面，恢复原先的桌面显示管线
+    async fn stop_camera(&mut self) -> Result<()> {
+        if !self.camera_on {
+            self.send_camera(capture::camera::available(), false, None)?;
+            return Ok(());
+        }
+        self.camera_on = false;
+        if let Some(p) = self.pipelines[0].take() {
+            p.stop().await;
+            if let Some(f) = self.flows.get(0) {
+                f.stopped();
+            }
+        }
+        let restore = self.view.clone();
+        self.view.clear();
+        self.apply_view(restore).await;
+        info!(session_id = self.session_id, "remote camera stream stopped");
+        self.send_camera(capture::camera::available(), false, None)?;
         Ok(())
     }
 
@@ -632,6 +716,12 @@ impl Platform for Desktop {
         self.send_mic(status)?;
         self.send_privacy()?;
         self.send_battery_awake()?;
+        if cfg!(target_os = "macos") {
+            let avail = tokio::task::spawn_blocking(capture::camera::available)
+                .await
+                .unwrap_or(false);
+            self.send_camera(avail, false, None)?;
+        }
         Ok(())
     }
 
@@ -656,14 +746,26 @@ impl Platform for Desktop {
             // 晚到太久的输入已经换成了"释放所有按键"。交给注入线程就返回：在这里等它注入完的话，
             // 这期间 Pong、画面的确认、本机用户的断开都处理不了（见 input::thread）
             Request::Input(events) => {
-                let displays = self.stream_displays();
-                self.injector.handle(events, &displays);
+                // 摄像头模式下屏蔽桌面键鼠注入，防止误触隐藏的 Mac 桌面
+                if !self.camera_on {
+                    let displays = self.stream_displays();
+                    self.injector.handle(events, &displays);
+                }
             }
             Request::Settings(s) => {
                 self.settings = s;
-                for (stream, p) in self.pipelines.iter().enumerate() {
-                    if let Some(p) = p {
-                        p.update_settings(self.stream_settings(stream));
+                if self.camera_on {
+                    if let Some(p) = &self.pipelines[0] {
+                        let mut cam_s = s;
+                        cam_s.fps = cam_s.fps.clamp(15, 30);
+                        cam_s.draw_cursor = false;
+                        p.update_settings(cam_s);
+                    }
+                } else {
+                    for (stream, p) in self.pipelines.iter().enumerate() {
+                        if let Some(p) = p {
+                            p.update_settings(self.stream_settings(stream));
+                        }
                     }
                 }
             }
@@ -679,12 +781,55 @@ impl Platform for Desktop {
                 }
             }
             Request::View(view) => {
+                if self.camera_on {
+                    self.stop_camera().await?;
+                }
                 let view = resolve_view(&view, self.displays.len(), MAX_STREAMS);
                 if view != self.view && self.apply_view(view).await {
                     self.out.send(&self.displays_msg())?;
                 }
             }
             Request::Clipboard(text) => self.clip.apply(text),
+            Request::ClipboardImage { png, auto_paste } => {
+                self.presence.confirmed(self.session_id);
+                let (ok, should_paste) = tokio::task::spawn_blocking(move || {
+                    let ok = clipboard::set_png(&png);
+                    let paste = ok && auto_paste && clipboard::focused_is_text_input();
+                    (ok, paste)
+                })
+                .await
+                .unwrap_or((false, false));
+                if ok && should_paste && !self.camera_on {
+                    tokio::time::sleep(Duration::from_millis(35)).await;
+                    let displays = self.stream_displays();
+                    let mod_key = if cfg!(target_os = "macos") {
+                        "MetaLeft"
+                    } else {
+                        "ControlLeft"
+                    };
+                    self.injector.handle(
+                        vec![
+                            airhand_proto::session::InputEvent::Key {
+                                code: mod_key.into(),
+                                down: true,
+                            },
+                            airhand_proto::session::InputEvent::Key {
+                                code: "KeyV".into(),
+                                down: true,
+                            },
+                            airhand_proto::session::InputEvent::Key {
+                                code: "KeyV".into(),
+                                down: false,
+                            },
+                            airhand_proto::session::InputEvent::Key {
+                                code: mod_key.into(),
+                                down: false,
+                            },
+                        ],
+                        &displays,
+                    );
+                }
+            }
             // 控制端复制了文件：放进本机剪贴板，粘贴时才取（见 crate::clipfiles）
             Request::ClipboardFiles(offer) => self.clip.apply_files(offer),
             Request::Audio(enabled) => {
@@ -705,6 +850,14 @@ impl Platform for Desktop {
                 let _ = tokio::task::spawn_blocking(move || super::power::set_battery_awake(on))
                     .await;
                 self.send_battery_awake()?;
+            }
+            Request::Camera(on) => {
+                self.presence.confirmed(self.session_id);
+                if on {
+                    self.start_camera().await?;
+                } else {
+                    self.stop_camera().await?;
+                }
             }
             Request::Mic(enabled) => {
                 self.mic.wanted = enabled;
@@ -734,6 +887,7 @@ impl Platform for Desktop {
             _ = self.mic.tick.tick(), if self.mic.missing() => Tick::MicCheck,
             _ = self.privacy_changes.changed() => Tick::Privacy,
             _ = self.battery_awake_changes.changed() => Tick::BatteryAwake,
+            _ = self.camera_stop.changed(), if self.camera_on => Tick::CameraStop,
             // 虚拟显示器改了显示设置：马上重新列出显示器，不等定时检查
             _ = self.display_changes.changed() => Tick::Displays,
             () = awdl_due(&mut self.awdl_tick) => Tick::Awdl,
@@ -797,8 +951,13 @@ impl Platform for Desktop {
                     let next = follow_view(&self.displays, &self.view, &now, fill_in.as_deref());
                     info!(session_id, ?now, view = ?next, "displays changed");
                     self.displays = now;
-                    // 序号没变的那几路接着编：采集线程自己会重新打开（旋转、改分辨率……）
-                    self.apply_view(next).await;
+                    // 摄像头模式下只记下新列表，等退出摄像头再恢复对应桌面管线
+                    if self.camera_on {
+                        self.view = next;
+                    } else {
+                        // 序号没变的那几路接着编：采集线程自己会重新打开（旋转、改分辨率……）
+                        self.apply_view(next).await;
+                    }
                     // 只留最新的一个（见 airhand_link::host::queue）
                     self.out.send(&self.displays_msg())?;
                 }
@@ -806,6 +965,7 @@ impl Platform for Desktop {
             Tick::Mic(status) => self.send_mic(status)?,
             Tick::Privacy => self.send_privacy()?,
             Tick::BatteryAwake => self.send_battery_awake()?,
+            Tick::CameraStop => self.stop_camera().await?,
             // 插上 / 拔掉网线、暂停 / 恢复了 AWDL：提示控制端，或者撤下提示
             Tick::Awdl => {
                 let active = tokio::task::spawn_blocking(super::awdl_hint)

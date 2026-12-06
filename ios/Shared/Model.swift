@@ -190,6 +190,13 @@ struct BatteryAwakeState: Equatable {
     var error: String?
 }
 
+/// 被控端的远程摄像头查看状态（受控端不显示任何本地窗口）
+struct CameraState: Equatable {
+    var available: Bool
+    var on: Bool
+    var error: String?
+}
+
 struct HostHello {
     var hostname: String
     var os: String

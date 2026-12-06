@@ -59,28 +59,69 @@ struct SessionOverlay: View {
 struct SessionBanner: View {
     let session: RemoteSession
     let app: AppModel
-    @State private var hidden: Set<String> = []
+    var onLayoutChange: () -> Void = {}
+    @State private var hidden: Set<String> = UserDefaults.standard.bool(forKey: "notice.dismissed.awdl") ? ["awdl"] : []
 
     private var lines: [(String, String, Color)] {
         var out: [(String, String, Color)] = []
         if session.viewOnly, session.phase == .live { out.append(("viewOnly", L.t("view_only_host"), Theme.sub)) }
         for (k, n) in session.notices.sorted(by: { $0.key < $1.key }) {
-            if let text = Messages.notice(n, host: session.os) { out.append((k, text, Theme.warn)) }
+            if let text = Messages.notice(n, host: session.os), !text.isEmpty { out.append((k, text, Theme.warn)) }
         }
-        if let e = session.audioError { out.append(("audio", L.t("audio_playback_failed", e), Theme.warn)) }
+        if let e = session.audioError, !e.isEmpty { out.append(("audio", L.t("audio_playback_failed", e), Theme.warn)) }
         return out.filter { !hidden.contains($0.0) }
     }
 
     var body: some View {
         VStack(spacing: 8) {
+            if session.cameraOn && session.phase == .live {
+                HStack(spacing: 10) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(Color(hex: 0xFF4D6D))
+                            .frame(width: 7, height: 7)
+                            .shadow(color: Color(hex: 0xFF4D6D).opacity(0.9), radius: 5)
+                        Text(L.t("camera_live_banner"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .fixedSize()
+                    }
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        session.setCameraPinned(false)
+                    } label: {
+                        Text(L.t("camera_stop_btn"))
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white)
+                            .fixedSize()
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Theme.gradient, in: Capsule())
+                    }
+                    .buttonStyle(TactileButtonStyle(scale: 0.92))
+                }
+                .padding(.leading, 13)
+                .padding(.trailing, 7)
+                .padding(.vertical, 6)
+                .background(ObsidianGlassBackground(cornerRadius: 999, opacity: 0.9))
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
             if let t = app.toast {
                 HStack(spacing: 10) {
-                    Text(t.text).font(.footnote.weight(.medium)).foregroundStyle(.white)
+                    Text(t.text)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .layoutPriority(1)
                     if let a = t.action {
                         Button(a) {
                             app.toastAction?()
                             app.toast = nil
-                        }.font(.footnote.weight(.bold)).foregroundStyle(Theme.c3)
+                        }
+                        .font(.footnote.weight(.bold))
+                        .foregroundStyle(Theme.c3)
+                        .fixedSize()
                     }
                 }
                 .padding(.horizontal, 14).padding(.vertical, 9)
@@ -93,7 +134,9 @@ struct SessionBanner: View {
             }
             ForEach(lines, id: \.0) { k, text, color in
                 Button {
+                    if k == "awdl" { UserDefaults.standard.set(true, forKey: "notice.dismissed.awdl") }
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) { _ = hidden.insert(k) }
+                    onLayoutChange()
                 } label: {
                     HStack(alignment: .center, spacing: 9) {
                         Image(systemName: color == Theme.warn ? "exclamationmark.triangle.fill" : "eye")
@@ -102,8 +145,10 @@ struct SessionBanner: View {
                         Text(text)
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.white)
-                            .lineLimit(2)
+                            .lineLimit(3)
                             .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .layoutPriority(1)
                         Image(systemName: "xmark")
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(Color.white.opacity(0.7))
@@ -114,10 +159,22 @@ struct SessionBanner: View {
                     .background(ObsidianGlassBackground(cornerRadius: 15, opacity: 0.9))
                 }
                 .buttonStyle(TactileButtonStyle(scale: 0.97))
+                .task(id: k) {
+                    // 非致命 Wi-Fi 隔空投送提示 5 秒后自动收起并记住，不再反复挡画面
+                    if k == "awdl" {
+                        try? await Task.sleep(for: .seconds(5))
+                        UserDefaults.standard.set(true, forKey: "notice.dismissed.awdl")
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) { _ = hidden.insert(k) }
+                        onLayoutChange()
+                    }
+                }
             }
         }
-        .frame(maxWidth: 560)
+        .frame(maxWidth: 520)
         .animation(.spring(duration: 0.3), value: app.toast)
+        .onChange(of: lines.map(\.0)) { _, _ in onLayoutChange() }
+        .onChange(of: app.toast?.id) { _, _ in onLayoutChange() }
+        .onChange(of: session.cameraOn) { _, _ in onLayoutChange() }
         .preferredColorScheme(.dark)
     }
 }
@@ -195,7 +252,7 @@ struct DisplayQuickBar: View {
     var onHitRectChanged: (CGRect) -> Void = { _ in }
     @Namespace private var activeNS
 
-    private var ordered: [DisplayInfo] { session.orderedDisplays }
+    private var ordered: [DisplayInfo] { session.stageDisplays }
 
     var body: some View {
         if ordered.count > 1 {
@@ -228,24 +285,35 @@ struct DisplayQuickBar: View {
                 )
         }
         .shadow(color: .black.opacity(0.36), radius: 6, y: 2)
-        .animation(.spring(response: 0.30, dampingFraction: 0.82), value: session.currentDisplay)
+        .animation(.spring(response: 0.30, dampingFraction: 0.82), value: session.activeStageIndex)
     }
 
     private func displayDotButton(_ d: DisplayInfo, order: Int) -> some View {
-        let selected = d.index == session.currentDisplay
+        let isCam = d.index == RemoteSession.cameraDisplayIndex
+        let selected = d.index == session.activeStageIndex
         return Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             onSelectDisplay(d.index)
         } label: {
             HStack(spacing: 2.5) {
-                Text("\(order)")
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .fixedSize()
-                if d.primary {
-                    Circle()
-                        .fill(selected ? Color.white : Theme.c3)
-                        .frame(width: 3, height: 3)
+                if isCam {
+                    Image(systemName: "video.fill")
+                        .font(.system(size: 9, weight: .bold))
+                    if selected {
+                        Circle()
+                            .fill(Color(hex: 0xFF4D6D))
+                            .frame(width: 4, height: 4)
+                    }
+                } else {
+                    Text("\(order)")
+                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .fixedSize()
+                    if d.primary {
+                        Circle()
+                            .fill(selected ? Color.white : Theme.c3)
+                            .frame(width: 3, height: 3)
+                    }
                 }
             }
             .foregroundStyle(selected ? .white : Color.white.opacity(0.58))

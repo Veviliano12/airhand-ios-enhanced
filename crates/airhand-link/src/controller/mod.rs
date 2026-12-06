@@ -81,7 +81,7 @@ use airhand_proto::framing;
 use airhand_proto::handshake::SEAL_OVERHEAD;
 use airhand_proto::media;
 use airhand_proto::session::{
-    ControllerMsg, InputEvent, MAX_CLIPBOARD_TEXT, QualitySettings, StreamView,
+    ControllerMsg, InputEvent, MAX_CLIPBOARD_IMAGE, MAX_CLIPBOARD_TEXT, QualitySettings, StreamView,
 };
 use airhand_proto::signal::{ClientMsg, ResumeToken, ServerMsg, SessionGrant, connect_outcome};
 use airhand_proto::{MAX_SIGNAL_MSG, Role};
@@ -226,11 +226,23 @@ pub enum Command {
         sid: u32,
         on: bool,
     },
+    /// 打开 / 关闭被控端远程摄像头画面
+    Camera {
+        sid: u32,
+        on: bool,
+    },
     /// 把界面复制的文本发给被控端（网页版、Android：剪贴板由界面自己读）。走大块通道，网络慢、
     /// 前面还排着好几次没发完时丢掉这一次
     Clipboard {
         sid: u32,
         text: String,
+    },
+    /// 把控制端截图/批注后的 PNG（Base64）写入被控端剪贴板，可选写入完成后自动粘贴
+    ClipboardImage {
+        sid: u32,
+        png_base64: String,
+        #[serde(default)]
+        auto_paste: bool,
     },
     /// 打开 / 关闭剪贴板同步（桌面版：由本服务同步这台电脑的剪贴板）
     ClipboardSync {
@@ -268,7 +280,9 @@ impl Command {
             | Command::Mic { sid, .. }
             | Command::Privacy { sid, .. }
             | Command::BatteryAwake { sid, .. }
+            | Command::Camera { sid, .. }
             | Command::Clipboard { sid, .. }
+            | Command::ClipboardImage { sid, .. }
             | Command::ClipboardSync { sid, .. }
             | Command::ClipboardCleared { sid }
             | Command::Ack { sid, .. }
@@ -624,6 +638,7 @@ impl ControllerService {
             Command::Audio { sid, enabled } => (sid, ControllerMsg::Audio { enabled }),
             Command::Privacy { sid, on } => (sid, ControllerMsg::Privacy { on }),
             Command::BatteryAwake { sid, on } => (sid, ControllerMsg::BatteryAwake { on }),
+            Command::Camera { sid, on } => (sid, ControllerMsg::Camera { on }),
             Command::Mic { sid, enabled } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
@@ -636,6 +651,19 @@ impl ControllerService {
                 // 文字取代之前公告的文件
                 s.files.withdraw();
                 send_clipboard(&s.bulk, text);
+                return Ok(());
+            }
+            Command::ClipboardImage {
+                sid,
+                png_base64,
+                auto_paste,
+            } => {
+                let sessions = self.inner.sessions.lock().unwrap();
+                let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                s.files.withdraw();
+                if let Some(png) = decode_base64(&png_base64) {
+                    send_clipboard_image(&s.bulk, png, auto_paste);
+                }
                 return Ok(());
             }
             Command::ClipboardSync { sid, enabled } => {
@@ -799,6 +827,43 @@ fn send_clipboard(bulk: &mpsc::Sender<Bytes>, text: String) {
     if let Err(mpsc::error::TrySendError::Full(_)) = bulk.try_send(Bytes::from(msg)) {
         warn!("the clipboard lane is busy (slow network), dropped this clipboard update");
     }
+}
+
+fn send_clipboard_image(bulk: &mpsc::Sender<Bytes>, png: Vec<u8>, auto_paste: bool) {
+    if png.is_empty() || png.len() > MAX_CLIPBOARD_IMAGE {
+        return;
+    }
+    let msg = framing::encode_with_spare(
+        &ControllerMsg::ClipboardImage { png, auto_paste },
+        SEAL_OVERHEAD,
+    );
+    if let Err(mpsc::error::TrySendError::Full(_)) = bulk.try_send(Bytes::from(msg)) {
+        warn!("the clipboard lane is busy (slow network), dropped this clipboard image");
+    }
+}
+
+fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u8;
+    for &b in input.as_bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' | b'\n' | b'\r' | b' ' | b'\t' => continue,
+            _ => return None,
+        };
+        buf = (buf << 6) | val as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+        }
+    }
+    Some(out)
 }
 
 /// 等待连接结果时与服务器的连接断了

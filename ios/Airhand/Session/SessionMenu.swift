@@ -3,6 +3,7 @@ import UIKit
 
 struct SessionMenuActions {
     var keyboard: () -> Void
+    var screenshot: () -> Void
     var fit: () -> Void
     var rotate: (() -> Void)?
     var files: () -> Void
@@ -39,10 +40,13 @@ struct SessionMenu: View {
                     tiles
                     pages
                 }
+                .frame(maxWidth: .infinity)
                 .padding(.horizontal, isDrawer ? 16 : 18)
                 .padding(.top, isDrawer ? 14 : 12)
                 .padding(.bottom, isDrawer ? 18 : 24)
             }
+            .contentMargins(.horizontal, 0, for: .scrollContent)
+            .ignoresSafeArea(.container, edges: isDrawer ? .horizontal : [])
             .background(
                 ZStack(alignment: .topTrailing) {
                     Theme.bg.ignoresSafeArea()
@@ -77,6 +81,7 @@ struct SessionMenu: View {
                 }
             }
         }
+        .ignoresSafeArea(.container, edges: isDrawer ? .horizontal : [])
         .onChange(of: path.count) { _, count in
             actions.onNavDepthChanged?(count)
         }
@@ -146,50 +151,93 @@ struct SessionMenu: View {
         return parts.isEmpty ? (session.hostOs.isEmpty ? Code.format(session.code) : session.hostOs) : parts.joined(separator: " · ")
     }
 
-    // ── 常用操作 ──
+    // ── 常用操作（清晰分区：常用操作 / 设备与画面 / 会话管理） ──
 
-    private var tileColumns: [GridItem] {
+    private func gridColumns(_ count: Int) -> [GridItem] {
         if isDrawer {
-            return Array(repeating: GridItem(.flexible(), spacing: 8), count: 4)
+            return Array(repeating: GridItem(.flexible(), spacing: 8), count: count)
         }
-        return [GridItem(.adaptive(minimum: 84), spacing: 10)]
+        return Array(repeating: GridItem(.flexible(), spacing: 10), count: min(count, 4))
+    }
+
+    private func tileSectionHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: isDrawer ? 10.5 : 11.5, weight: .semibold))
+            .foregroundStyle(Theme.faint)
+            .padding(.horizontal, 4)
+            .padding(.top, isDrawer ? 2 : 4)
     }
 
     private var tiles: some View {
-        LazyVGrid(columns: tileColumns, spacing: isDrawer ? 8 : 10) {
-            if !session.viewOnly {
-                tile("keyboard", L.t("menu_keyboard")) { actions.keyboard() }
-            }
-            tile(session.audioOn ? "speaker.wave.2.fill" : "speaker.slash", L.t("menu_sound"), on: session.audioOn) {
-                session.setAudio(!session.audioOn)
-            }
-            if let st = session.micState, !session.viewOnly {
-                tile(session.micOn ? "mic.fill" : "mic.slash", L.t("menu_mic"), on: session.micOn, dim: st != "ready" && !session.micOn) {
-                    session.setMic(!session.micOn)
+        VStack(alignment: .leading, spacing: isDrawer ? 10 : 14) {
+            // 1. 常用操作：最高频的输入、截图、操控与传文件
+            if !session.viewOnly || computer {
+                VStack(alignment: .leading, spacing: isDrawer ? 6 : 8) {
+                    tileSectionHeader(L.t("menu_sec_quick"))
+                    LazyVGrid(columns: gridColumns(4), spacing: isDrawer ? 8 : 10) {
+                        if !session.viewOnly {
+                            tile("keyboard", L.t("menu_keyboard")) { actions.keyboard() }
+                            tile("camera.viewfinder", L.t("menu_screenshot")) { actions.screenshot() }
+                        }
+                        if computer {
+                            tile(ui.effectiveMode == "touch" ? "hand.point.up.left" : "rectangle.and.hand.point.up.left",
+                                 ui.effectiveMode == "touch" ? L.t("mode_touch") : L.t("mode_trackpad")) {
+                                actions.mode(ui.effectiveMode == "touch" ? "trackpad" : "touch")
+                            }
+                        }
+                        if !session.viewOnly {
+                            tile("doc.badge.arrow.up", L.t("menu_files")) { actions.files() }
+                        }
+                    }
                 }
             }
-            if computer {
-                tile(ui.effectiveMode == "touch" ? "hand.point.up.left" : "rectangle.and.hand.point.up.left",
-                     ui.effectiveMode == "touch" ? L.t("mode_touch") : L.t("mode_trackpad")) {
-                    actions.mode(ui.effectiveMode == "touch" ? "trackpad" : "touch")
-                }
-                tile(session.mouseLock ? "lock.fill" : "lock.open", L.t("menu_mouse_lock"), on: session.mouseLock) {
-                    session.mouseLock.toggle()
+
+            // 2. 设备与画面：声音、麦克风、摄像头、合盖随身走、锁鼠标、画面适配与旋转
+            VStack(alignment: .leading, spacing: isDrawer ? 6 : 8) {
+                tileSectionHeader(L.t("menu_sec_device"))
+                LazyVGrid(columns: gridColumns(4), spacing: isDrawer ? 8 : 10) {
+                    tile(session.audioOn ? "speaker.wave.2.fill" : "speaker.slash", L.t("menu_sound"), on: session.audioOn) {
+                        session.setAudio(!session.audioOn)
+                    }
+                    if let st = session.micState, !session.viewOnly {
+                        tile(session.micOn ? "mic.fill" : "mic.slash", L.t("menu_mic"), on: session.micOn, dim: st != "ready" && !session.micOn) {
+                            session.setMic(!session.micOn)
+                        }
+                    }
+                    if let cam = session.camera, !session.viewOnly {
+                        let active = session.cameraPinned || cam.on
+                        tile(active ? "video.fill" : "video", L.t("menu_camera"), on: active, dim: !cam.available && !active) {
+                            let next = !active
+                            session.setCameraPinned(next)
+                            if next {
+                                if let close = actions.close { close() } else { dismiss() }
+                            }
+                        }
+                    }
+                    if let b = session.batteryAwake, !session.viewOnly {
+                        tile(b.on ? "bolt.circle.fill" : "bolt.circle", L.t("battery_awake_short"), on: b.on) {
+                            session.setBatteryAwake(!b.on)
+                        }
+                    }
+                    if computer {
+                        tile(session.mouseLock ? "lock.fill" : "lock.open", L.t("menu_mouse_lock"), on: session.mouseLock) {
+                            session.mouseLock.toggle()
+                        }
+                    }
+                    tile("arrow.down.right.and.arrow.up.left", L.t("menu_fit")) { actions.fit() }
+                    if let r = actions.rotate { tile("rotate.right", L.t("menu_rotate"), action: r) }
                 }
             }
-            if let b = session.batteryAwake, !session.viewOnly {
-                tile(b.on ? "star.circle.fill" : "star.circle", L.t("battery_awake_short"), on: b.on) {
-                    session.setBatteryAwake(!b.on)
+
+            // 3. 会话管理：手势说明、回到首页、断开连接（隔离危险操作，避免误触）
+            VStack(alignment: .leading, spacing: isDrawer ? 6 : 8) {
+                tileSectionHeader(L.t("menu_sec_session"))
+                LazyVGrid(columns: gridColumns(3), spacing: isDrawer ? 8 : 10) {
+                    tile("hand.raised", L.t("menu_help")) { actions.tips() }
+                    tile("rectangle.portrait.and.arrow.forward", L.t("menu_minimize")) { actions.minimize() }
+                    tile("xmark.circle.fill", L.t("disconnect"), tint: Theme.bad) { actions.disconnect() }
                 }
             }
-            tile("arrow.down.right.and.arrow.up.left", L.t("menu_fit")) { actions.fit() }
-            if let r = actions.rotate { tile("rotate.right", L.t("menu_rotate"), action: r) }
-            if !session.viewOnly {
-                tile("doc.badge.arrow.up", L.t("menu_files")) { actions.files() }
-            }
-            tile("hand.raised", L.t("menu_help")) { actions.tips() }
-            tile("rectangle.portrait.and.arrow.forward", L.t("menu_minimize")) { actions.minimize() }
-            tile("xmark.circle.fill", L.t("disconnect"), tint: Theme.bad) { actions.disconnect() }
         }
     }
 
@@ -249,12 +297,12 @@ struct SessionMenu: View {
                 Divider().overlay(Theme.stroke).padding(.leading, isDrawer ? 42 : 50)
                 NavigationLink(value: MenuRoute.clipboard) { row("doc.on.clipboard", L.t("menu_clipboard")) }
             }
-            // ★ 电池合盖不休眠（带着走模式，仅增强版 macOS 被控端显示）
+            // 合盖随身走（仅增强版 macOS 被控端显示）
             if let b = session.batteryAwake, !session.viewOnly {
                 Divider().overlay(Theme.stroke).padding(.leading, isDrawer ? 42 : 50)
                 let pct = b.batteryPct.map { " · \($0)%" } ?? ""
                 NavigationLink(value: MenuRoute.batteryAwake) {
-                    row(b.on ? "star.fill" : "star", L.t("battery_awake_title"), value: L.t(b.on ? "on" : "off") + pct)
+                    row(b.on ? "bolt.circle.fill" : "bolt.circle", L.t("battery_awake_title"), value: L.t(b.on ? "on" : "off") + pct)
                 }
             }
             // 防窥模式：对方（Windows、Mac）说了它的状态才有；点开是开关和说明（开不了时写着为什么）
@@ -335,21 +383,72 @@ private extension View {
     }
 }
 
-/// 统一的二级页面容器：绝对居中对称布局、细腻曜石顶光，配合浮空抽屉彻底消除左右偏移
+/// 统一的二级页面容器：自定义零跳变顶部栏（彻底避免系统 NavigationBar 从 hidden→visible 时的位置跳变）+ 绝对居中对称卡片
 private struct SubpageShell<Content: View>: View {
     let title: String
     let close: (() -> Void)?
     @ViewBuilder let content: Content
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        ScrollView(showsIndicators: false) {
-            VStack(spacing: 14) {
-                content
+        VStack(spacing: 0) {
+            // 固定高度自定义顶栏：与一级页面同样隐藏系统 NavigationBar，推入动画从第 1 帧就像素锁死，绝不跳变
+            HStack(spacing: 10) {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    dismiss()
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(Color.white.opacity(0.88))
+                        .frame(width: 30, height: 30)
+                        .background(Color.white.opacity(0.09), in: Circle())
+                        .overlay(Circle().stroke(Color.white.opacity(0.12), lineWidth: 0.7))
+                }
+                .buttonStyle(TactileButtonStyle(scale: 0.9))
+
+                Spacer(minLength: 4)
+
+                Text(title)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if let close {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        close()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11.5, weight: .bold))
+                            .foregroundStyle(Color.white.opacity(0.75))
+                            .frame(width: 30, height: 30)
+                            .background(Color.white.opacity(0.09), in: Circle())
+                            .overlay(Circle().stroke(Color.white.opacity(0.12), lineWidth: 0.7))
+                    }
+                    .buttonStyle(TactileButtonStyle(scale: 0.9))
+                    .accessibilityLabel(L.t("close"))
+                } else {
+                    Color.clear.frame(width: 30, height: 30)
+                }
             }
-            .frame(maxWidth: .infinity)
             .padding(.horizontal, 16)
-            .padding(.top, 10)
-            .padding(.bottom, 22)
+            .padding(.top, 14)
+            .padding(.bottom, 10)
+
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 14) {
+                    content
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+                .padding(.bottom, 22)
+            }
+            .contentMargins(.horizontal, 0, for: .scrollContent)
+            .ignoresSafeArea(.container, edges: .horizontal)
         }
         .background(
             ZStack(alignment: .topTrailing) {
@@ -363,10 +462,8 @@ private struct SubpageShell<Content: View>: View {
                 .ignoresSafeArea()
             }
         )
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
-        .drawerCloseButton(close)
+        .toolbar(.hidden, for: .navigationBar)
+        .navigationBarBackButtonHidden(true)
         .preferredColorScheme(.dark)
     }
 }

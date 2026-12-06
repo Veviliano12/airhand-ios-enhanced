@@ -62,14 +62,41 @@ final class RemoteSession {
     private(set) var privacyDetail: String?
     /// macOS 被控端的「★ 电池合盖不休眠（带着走模式）」状态；不支持的被控端为 nil
     private(set) var batteryAwake: BatteryAwakeState?
+    /// 被控端的远程摄像头状态；不支持的被控端为 nil
+    private(set) var camera: CameraState?
+    /// 方案 A：是否将远程摄像头作为一块虚拟屏幕挂载进顶部多屏胶囊与双指滑屏列表（切回桌面时自动停止硬件采集、保留快捷槽位）
+    var cameraPinned = false
+    var cameraOn: Bool { camera?.on == true }
     /// 远端光标（UIKit 的画面直接观察，不经过 SwiftUI）
     @ObservationIgnored var onCursor: ((CursorState) -> Void)?
     @ObservationIgnored var onPhase: ((Phase) -> Void)?
     @ObservationIgnored var onDisplaySwitched: ((DisplayInfo) -> Void)?
     @ObservationIgnored private(set) var cursor = CursorState()
 
+    static let cameraDisplayIndex = 255
+
     /// 按物理空间从左到右排列的显示器列表
     var orderedDisplays: [DisplayInfo] { displays.sortedPhysically }
+
+    /// 顶部胶囊与双指滑屏共用的统一多屏队列（物理显示器 + 已挂载的远程摄像头槽位）
+    var stageDisplays: [DisplayInfo] {
+        var list = orderedDisplays
+        if cameraPinned, camera != nil {
+            list.append(DisplayInfo(
+                index: Self.cameraDisplayIndex,
+                name: L.t("menu_camera"),
+                x: Int.max,
+                y: 0,
+                width: 1280,
+                height: 720,
+                primary: false
+            ))
+        }
+        return list
+    }
+
+    /// 当前正在观看的统一多屏索引（物理屏序号或 cameraDisplayIndex）
+    var activeStageIndex: Int { cameraOn ? Self.cameraDisplayIndex : currentDisplay }
 
     /// 当前显示的显示器信息
     var activeDisplayInfo: DisplayInfo? { displays.first { $0.index == currentDisplay } ?? displays.first }
@@ -219,6 +246,8 @@ final class RemoteSession {
                     self.privacyState = nil
                     self.privacyDetail = nil
                     self.batteryAwake = nil
+                    self.camera = nil
+                    self.cameraPinned = false
                 }
                 decoder.resetStream()
                 stopAudio()
@@ -297,6 +326,8 @@ final class RemoteSession {
             self.privacyState = nil
             self.privacyDetail = nil
             self.batteryAwake = nil
+            self.camera = nil
+            self.cameraPinned = false
         }
         if audioOn && !background { startAudio(tell: !sentAudio) } else if sentAudio { command { Commands.audio($0, false) } }
         if background { applyBackground() }
@@ -485,6 +516,23 @@ final class RemoteSession {
                 self.batteryAwake = st
                 if let err = st.error, !err.isEmpty, err != prevErr {
                     self.app?.show(L.t("battery_awake_failed", err))
+                }
+            }
+        case "camera":
+            let st = CameraState(
+                available: e.bool("available"),
+                on: e.bool("on"),
+                error: e.str("error")
+            )
+            main {
+                let prevErr = self.camera?.error
+                self.camera = st
+                if let err = st.error, !err.isEmpty, err != prevErr {
+                    switch err {
+                    case "permission_denied": self.app?.show(L.t("camera_permission_denied"))
+                    case "no_camera": self.app?.show(L.t("camera_no_device"))
+                    default: self.app?.show(L.t("camera_failed", err))
+                    }
                 }
             }
         default: break
@@ -726,6 +774,56 @@ final class RemoteSession {
         batteryAwake = cur
         DispatchQueue.global(qos: .userInteractive).async { [weak self] in
             self?.command { Commands.batteryAwake($0, on) }
+        }
+    }
+
+    /// 远程开启 / 关闭被控端摄像头画面（受控端不显示任何窗口，切换回桌面时立即释放摄像头）
+    func setCamera(_ on: Bool) {
+        guard !viewOnly, var cur = camera, handle != 0, sid >= 0, !closed else { return }
+        if on && !cur.available {
+            app?.show(L.t("camera_no_device"))
+            return
+        }
+        cur.error = nil
+        camera = cur
+        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+            self?.command { Commands.camera($0, on) }
+        }
+    }
+
+    /// 方案 A：将摄像头作为「多屏桌面里的最后一屏」挂载或彻底关闭移除
+    func setCameraPinned(_ pinned: Bool) {
+        guard !viewOnly, let cur = camera else { return }
+        if pinned {
+            if !cur.available {
+                app?.show(L.t("camera_no_device"))
+                return
+            }
+            cameraPinned = true
+            setCamera(true)
+        } else {
+            cameraPinned = false
+            if cur.on { setCamera(false) }
+        }
+    }
+
+    /// 在统一多屏队列（桌面 1..N + 📷 摄像头）之间切换：切回桌面自动关闭摄像头硬件（方案 A）并保留 📷 入口随时滑回
+    func selectStageDisplay(_ index: Int) {
+        if index == Self.cameraDisplayIndex {
+            cameraPinned = true
+            setCamera(true)
+        } else {
+            if cameraOn { setCamera(false) }
+            if index != currentDisplay { selectDisplay(index) }
+        }
+    }
+
+    /// 将批注后的 PNG 截图写入 Mac 剪贴板，可选写入后立即自动 ⌘V 粘贴
+    func sendClipboardImage(_ png: Data, autoPaste: Bool) {
+        guard !viewOnly, !png.isEmpty, handle != 0, sid >= 0, !closed else { return }
+        let b64 = png.base64EncodedString()
+        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+            self?.command { Commands.clipboardImage($0, pngBase64: b64, autoPaste: autoPaste) }
         }
     }
 

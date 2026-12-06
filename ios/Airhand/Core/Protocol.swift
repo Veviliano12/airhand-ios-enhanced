@@ -91,7 +91,16 @@ enum Commands {
     static func privacy(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("privacy", sid); c["on"] = on; return c }
     /// 打开 / 关闭 macOS 被控端的「★ 电池合盖不休眠（带着走模式）」
     static func batteryAwake(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("batteryAwake", sid); c["on"] = on; return c }
+    /// 打开 / 关闭被控端的远程摄像头画面传输（受控端不显示本地预览窗口）
+    static func camera(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("camera", sid); c["on"] = on; return c }
     static func clipboard(_ sid: UInt32, _ text: String) -> JSON { var c = cmd("clipboard", sid); c["text"] = text; return c }
+    /// 将批注好的 PNG 截图写入被控端系统剪贴板，可选写入完成后自动按粘贴快捷键
+    static func clipboardImage(_ sid: UInt32, pngBase64: String, autoPaste: Bool) -> JSON {
+        var c = cmd("clipboardImage", sid)
+        c["pngBase64"] = pngBase64
+        c["autoPaste"] = autoPaste
+        return c
+    }
     static func disconnect(_ sid: UInt32) -> JSON { cmd("disconnect", sid) }
 }
 

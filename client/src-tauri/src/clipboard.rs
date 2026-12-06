@@ -69,6 +69,37 @@ pub fn set_text(text: &str) -> Result<(), arboard::Error> {
     with_clipboard(|c| c.set_text(text))
 }
 
+/// 将 PNG 图片直接写入系统剪贴板（用于远程截图批注一键粘贴给 AI 等应用）
+pub fn set_png(png: &[u8]) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn ah_pasteboard_set_png(bytes: *const std::ffi::c_void, len: usize) -> std::ffi::c_int;
+        }
+        unsafe { ah_pasteboard_set_png(png.as_ptr().cast(), png.len()) != 0 }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = png;
+        false
+    }
+}
+
+/// 检测本机当前焦点是否正处于可编辑文本输入框（用于截图复制后智能决定是否自动 ⌘V 粘贴）
+pub fn focused_is_text_input() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn ah_focused_is_text_input() -> std::ffi::c_int;
+        }
+        unsafe { ah_focused_is_text_input() != 0 }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 fn hash(s: &str) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     s.hash(&mut h);

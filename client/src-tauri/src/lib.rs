@@ -486,6 +486,9 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
             }
             state.hub.send_modify(|_| {});
         }
+        "stop_camera" => {
+            host::capture::camera::request_stop_all();
+        }
         "new_pairing" | "forget_paired" => {
             let cmd = if id == "new_pairing" {
                 PairingCmd::NewCode

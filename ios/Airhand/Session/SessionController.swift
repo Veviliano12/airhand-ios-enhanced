@@ -216,6 +216,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     let session: RemoteSession
     private let canvas = SessionCanvas()
     private let video = VideoView()
+    private let cursorHostView = UIView()
     private let cursorLayer = CALayer()
     private let gestures = Gestures(slop: 8)
     private let keyField = KeyField()
@@ -248,6 +249,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     /// 远端光标是否为 I-Beam 文本输入光标，以及最近左键点击是否激活了文本输入框
     private var cursorIsTextInput = false
     private var textInputActivated = false
+    private var pendingAutoKeyboardUntil: Double = 0
     private var lastAnalyzedCursorId: ObjectIdentifier?
     private var lastCursorMoveTime: Double = 0
     private var dismissKeyboardWork: DispatchWorkItem?
@@ -318,10 +320,13 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     override func viewDidLoad() {
         super.viewDidLoad()
         view.addSubview(video)
-        cursorLayer.zPosition = 10
+        cursorHostView.isUserInteractionEnabled = false
+        cursorHostView.backgroundColor = .clear
+        view.addSubview(cursorHostView)
+        cursorLayer.zPosition = 0
         cursorLayer.isHidden = true
         cursorLayer.magnificationFilter = .nearest
-        view.layer.addSublayer(cursorLayer)
+        cursorHostView.layer.addSublayer(cursorLayer)
 
         game.os = session.os
         game.output.send = { [weak self] e in self?.session.input(e) }
@@ -365,13 +370,19 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         displayHudHost.didMove(toParent: self)
 
         menuButton.onTap = { [weak self] in self?.openMenu() }
+        menuButton.onDoubleTap = { [weak self] in self?.openScreenshotEditor() }
         menuButton.onLongPress = { [weak self] in self?.toggleKeyboardForce() }
         view.addSubview(menuButton)
 
-        bannerHost = UIHostingController(rootView: SessionBanner(session: session, app: app))
+        bannerHost = UIHostingController(rootView: SessionBanner(
+            session: session,
+            app: app,
+            onLayoutChange: { [weak self] in
+                DispatchQueue.main.async { self?.view.setNeedsLayout() }
+            }
+        ))
         bannerHost.safeAreaRegions = []
         bannerHost.view.backgroundColor = .clear
-        bannerHost.sizingOptions = [.intrinsicContentSize]
         addChild(bannerHost)
         view.addSubview(bannerHost.view)
         bannerHost.didMove(toParent: self)
@@ -424,6 +435,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         observe { [weak self] in self?.sessionChanged() }
         observe { [weak self] in self?.gameChanged() }
         observe { [weak self] in self?.keyboardDockObserved() }
+        observe { [weak self] in self?.bannerObserved() }
         cursorChanged(session.cursor)
     }
 
@@ -510,12 +522,17 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         _ = session.hello
         _ = session.displays
         _ = session.currentDisplay
+        _ = session.camera
+        _ = session.cameraPinned
         _ = app.settings.navKeys
         updateMode()
         updateOrientation()
         updateNavBar()
         updateOverlay()
-        gestures.canSwipeDisplay = session.displays.count > 1 && zoom <= 1.05
+        if session.cameraOn && keyboardActive {
+            setKeyboard(false)
+        }
+        gestures.canSwipeDisplay = session.stageDisplays.count > 1 && zoom <= 1.05
         view.setNeedsLayout()
         if session.phase != .live {
             game.releaseAll()
@@ -533,6 +550,14 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         view.setNeedsLayout()
     }
 
+    private func bannerObserved() {
+        _ = app.toast
+        _ = session.notices
+        _ = session.audioError
+        _ = session.camera
+        view.setNeedsLayout()
+    }
+
     private func gameChanged() {
         let l = session.os.isPhone ? nil : app.games.active(session.code)
         game.apply(l)
@@ -544,7 +569,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         let hide = live && ui.hasVideo
         overlayHost.view.isHidden = hide
         menuButton.isHidden = !live || menuContainer != nil
-        displayBarContainer.isHidden = !live || session.displays.count <= 1 || menuContainer != nil
+        displayBarContainer.isHidden = !live || session.stageDisplays.count <= 1 || menuContainer != nil
+        updateCursorLayer()
     }
 
     private var keyboardActive: Bool {
@@ -572,6 +598,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         if keyboard.safeRight != safe.right { keyboard.safeRight = safe.right }
 
         overlayHost.view.frame = b
+        cursorHostView.frame = b
         let avail = availableRect()
         game.frame = avail
         game.setNeedsLayout()
@@ -595,8 +622,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         )
         menuButton.layoutIn(menuArea)
 
-        // 常驻微缩多屏胶囊（高仅 20pt，低存在感贴顶居中；周围区域 100% 穿透给画面）
-        let showDisplayBar = session.phase == .live && session.displays.count > 1 && menuContainer == nil
+        // 常驻微缩多屏胶囊（含已挂载的 📷 远程摄像头槽位；周围区域 100% 穿透给画面）
+        let showDisplayBar = session.phase == .live && session.stageDisplays.count > 1 && menuContainer == nil
         displayBarContainer.isHidden = !showDisplayBar
         let topBaseY = max(safe.top, 4)
         if showDisplayBar {
@@ -614,10 +641,16 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             backdrop.frame = b
         }
 
-        let bannerSize = bannerHost.view.intrinsicContentSize
-        let w = min(b.width - 32, max(bannerSize.width, 10))
-        bannerHost.view.frame = CGRect(x: (b.width - w) / 2, y: bannerTopY, width: w, height: max(bannerSize.height, 0))
-        view.bringSubviewToFront(bannerHost.view)
+        // 用真实可用最大宽度精确测量提示条尺寸，彻底根除从 10pt 宽度测量导致文字被压成 0 宽（只剩 ⚠️ ×）的问题
+        let bannerMaxW = min(max(b.width - 32, 120), 520)
+        let bannerSize = bannerHost.sizeThatFits(in: CGSize(width: bannerMaxW, height: 260))
+        let bw = min(bannerMaxW, max(bannerSize.width, 0))
+        let bh = max(bannerSize.height, 0)
+        bannerHost.view.isHidden = bh < 2 || bw < 2
+        if !bannerHost.view.isHidden {
+            bannerHost.view.frame = CGRect(x: (b.width - bw) / 2, y: bannerTopY, width: bw, height: bh)
+            view.bringSubviewToFront(bannerHost.view)
+        }
         view.bringSubviewToFront(menuButton)
         if showDock { view.bringSubviewToFront(keyboardDockHost.view) }
 
@@ -629,8 +662,10 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             container.frame = b
             backdrop.frame = b
             if menuPan?.state != .changed && drawer.transform == .identity {
-                drawer.frame = menuDrawerFrame(in: b)
+                let df = menuDrawerFrame(in: b)
+                drawer.frame = df
                 host.view.frame = drawer.bounds
+                applyDrawerSafeAreaOverride(host: host, drawerFrame: df, in: b)
             }
             view.bringSubviewToFront(container)
         }
@@ -824,16 +859,24 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             lastAnalyzedCursorId = nil
             cursorIsTextInput = false
         }
+        if cursorIsTextInput,
+           !keyboardActive,
+           !session.viewOnly,
+           !session.cameraOn,
+           menuContainer == nil,
+           presentedViewController == nil,
+           CACurrentMediaTime() <= pendingAutoKeyboardUntil {
+            pendingAutoKeyboardUntil = 0
+            textInputActivated = true
+            setKeyboard(true)
+        }
         updateCursorLayer()
     }
 
     /// 识别远端光标是否为 I-Beam（工字型文本输入光标）：热点居中、瘦高竖条且中段极窄
     private static func isIBeamCursor(_ img: CGImage, hotX: Int, hotY: Int) -> Bool {
         let w = img.width, h = img.height
-        guard w >= 4, h >= 12, w <= 128, h <= 128 else { return false }
-        // 普通箭头热点在左上角，I-Beam 热点接近图像中心
-        guard abs(Double(hotX) - Double(w) / 2.0) <= Double(w) * 0.32,
-              abs(Double(hotY) - Double(h) / 2.0) <= Double(h) * 0.38 else { return false }
+        guard w >= 4, h >= 12, w <= 160, h <= 160 else { return false }
         guard let data = img.dataProvider?.data, let ptr = CFDataGetBytePtr(data) else { return false }
         let bpp = max(img.bitsPerPixel / 8, 4)
         let bpr = img.bytesPerRow
@@ -843,7 +886,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             let row = y * bpr
             for x in 0..<w {
                 let idx = row + x * bpp + (bpp - 1)
-                if idx < len && ptr[idx] > 40 {
+                if idx < len && ptr[idx] > 120 {
                     if x < minX { minX = x }
                     if x > maxX { maxX = x }
                     if y < minY { minY = y }
@@ -854,9 +897,14 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         guard maxX >= minX, maxY >= minY else { return false }
         let bw = maxX - minX + 1
         let bh = maxY - minY + 1
+        // 普通箭头热点在左上角，I-Beam 热点接近字形包围盒中心
+        let boxMidX = Double(minX + maxX) / 2.0
+        let boxMidY = Double(minY + maxY) / 2.0
+        guard abs(Double(hotX) - boxMidX) <= max(Double(bw) * 0.45, 4.0),
+              abs(Double(hotY) - boxMidY) <= max(Double(bh) * 0.42, 4.0) else { return false }
         // 瘦高型（I-Beam 高宽比通常 > 1.5）
-        guard bh >= max(10, Int(Double(bw) * 1.35)) else { return false }
-        // 中段细竖线（检查垂直中段的不透明像素水平跨度明显比整体窄，排除箭头/手掌/粗图标）
+        guard bh >= max(10, Int(Double(bw) * 1.3)) else { return false }
+        // 中段细竖线（忽略投影阴影，排除箭头/手掌/十字/双向缩放光标）
         let midY = (minY + maxY) / 2
         var midSpan = 0
         for y in max(minY, midY - 2)...min(maxY, midY + 2) {
@@ -864,21 +912,22 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             let row = y * bpr
             for x in minX...maxX {
                 let idx = row + x * bpp + (bpp - 1)
-                if idx < len && ptr[idx] > 40 {
+                if idx < len && ptr[idx] > 120 {
                     if x < rMin { rMin = x }
                     if x > rMax { rMax = x }
                 }
             }
             if rMax >= rMin { midSpan = max(midSpan, rMax - rMin + 1) }
         }
-        return midSpan > 0 && midSpan <= max(6, Int(Double(bw) * 0.6))
+        return midSpan > 0 && midSpan <= max(8, Int(Double(bw) * 0.62))
     }
 
-    /// 本机画的光标：触控板模式在指针的位置，鼠标在鼠标的位置；对方隐藏了光标、相对移动时不画
+    /// 本机画的光标：触控板模式在指针的位置，鼠标在鼠标的位置；打开侧边栏/弹窗、看摄像头、切屏动画或相对移动时隐藏
     private func updateCursorLayer() {
         let c = session.cursor
         let mouse = hoverPoint != nil
-        let show = session.phase == .live && !session.os.isPhone && !relative && c.visible
+        let show = session.phase == .live && !session.os.isPhone && !session.cameraOn && !relative && c.visible
+            && menuContainer == nil && presentedViewController == nil
             && !swipeActive && swipeOutgoingView == nil
             && (gestures.mode == .trackpad || mouse) && (!c.inFrame || app.settings.localCursor)
         CATransaction.begin()
@@ -1053,7 +1102,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     private func zoomChanged() {
-        gestures.canSwipeDisplay = session.displays.count > 1 && zoom <= 1.05
+        gestures.canSwipeDisplay = session.stageDisplays.count > 1 && zoom <= 1.05
         let r = contentRect
         let s = view.window?.screen.scale ?? UIScreen.main.scale
         session.setZoom(zoom > 1.05, shown: CGSize(width: r.width * s, height: r.height * s))
@@ -1094,11 +1143,26 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         CATransaction.commit()
     }
 
-    /// 键盘打开后轻点屏幕空白处（非文本输入框区域）：自动平滑收起键盘
+    /// 左键点击反馈：
+    /// - 键盘未打开时：点击激活文本输入框（光标为工字型 I-Beam，或点击后 350ms 内远端变为 I-Beam）立即自动唤起键盘，无需三指再点
+    /// - 键盘已打开时：轻点屏幕空白处（非文本输入框区域）自动平滑收起键盘
     func didLeftTap(_ p: CGPoint) {
-        guard keyboardActive else { return }
         dismissKeyboardWork?.cancel()
         dismissKeyboardWork = nil
+
+        if !keyboardActive {
+            guard !session.viewOnly, !session.cameraOn, menuContainer == nil, presentedViewController == nil,
+                  contentRect.contains(p) else { return }
+            if cursorIsTextInput {
+                pendingAutoKeyboardUntil = 0
+                textInputActivated = true
+                setKeyboard(true)
+            } else {
+                // 触屏模式或刚点击才聚焦输入框时，留 350ms 等远端回传最新工字光标形状，一变 I-Beam 立即弹键盘
+                pendingAutoKeyboardUntil = CACurrentMediaTime() + 0.35
+            }
+            return
+        }
 
         if !contentRect.contains(p) {
             textInputActivated = false
@@ -1140,13 +1204,10 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         }
     }
 
-    /// 三指点击屏幕：若键盘已打开则收起；未打开时仅在激活输入框（I-Beam 光标）后才触发，避免误触弹出
+    /// 三指点击屏幕：手动呼出或收起键盘（保留作为任意场景下的快捷兜底）
     func toggleKeyboard() {
-        if keyboardActive {
-            setKeyboard(false)
-        } else if cursorIsTextInput || textInputActivated {
-            setKeyboard(true)
-        }
+        guard !session.cameraOn else { return }
+        setKeyboard(!keyboardActive)
     }
 
     /// 悬浮球长按 / 菜单按钮：任何时候都可以手动强制呼出或收起键盘
@@ -1159,16 +1220,17 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private static let displaySwipeGap: CGFloat = 20
 
     private func captureCurrentDisplaySnapshot() -> UIImage? {
-        guard let cg = session.decoder.snapshotImage() else { return displaySnapshots[session.currentDisplay] }
+        let key = session.activeStageIndex
+        guard let cg = session.decoder.snapshotImage() else { return displaySnapshots[key] }
         let img = UIImage(cgImage: cg)
-        displaySnapshots[session.currentDisplay] = img
+        displaySnapshots[key] = img
         return img
     }
 
     private func neighborDisplay(step: Int) -> (display: DisplayInfo, order: Int, total: Int)? {
-        let list = session.orderedDisplays
+        let list = session.stageDisplays
         guard list.count > 1 else { return nil }
-        let pos = list.firstIndex { $0.index == session.currentDisplay } ?? 0
+        let pos = list.firstIndex { $0.index == session.activeStageIndex } ?? 0
         let next = (pos + step % list.count + list.count) % list.count
         return (list[next], next + 1, list.count)
     }
@@ -1273,7 +1335,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
                 iconWrap.widthAnchor.constraint(equalToConstant: 52),
                 iconWrap.heightAnchor.constraint(equalToConstant: 52),
             ])
-            let icon = UIImageView(image: UIImage(systemName: "display"))
+            let icon = UIImageView(image: UIImage(systemName: display.index == RemoteSession.cameraDisplayIndex ? "video.fill" : "display"))
             icon.tintColor = UIColor(Theme.c3)
             icon.contentMode = .scaleAspectFit
             icon.translatesAutoresizingMaskIntoConstraints = false
@@ -1373,7 +1435,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     func displaySwipeBegan() {
-        guard session.displays.count > 1, session.phase == .live else { return }
+        guard session.stageDisplays.count > 1, session.phase == .live else { return }
         cleanupSwipeOverlays()
         _ = captureCurrentDisplaySnapshot()
         swipeActive = true
@@ -1486,11 +1548,11 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         swipeSlideDone = false
         swipeFrameArrived = false
 
-        // 立刻通知 Mac 切换目标屏幕，与滑屏动画并行拉取关键帧
+        // 立刻通知 Mac 切换目标屏幕（或切入/退出远程摄像头），与滑屏动画并行拉取关键帧
         session.decoder.expectNewDisplayFrame { [weak self] in
             self?.handleNewDisplayFrameReady(for: target.index)
         }
-        session.selectDisplay(target.index)
+        session.selectStageDisplay(target.index)
 
         // 安全兜底：最多 450ms 后一定淡出预览层露出实时视频
         let fallback = DispatchWorkItem { [weak self] in
@@ -1610,13 +1672,13 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         }
     }
 
-    /// 点击顶部微缩多屏胶囊：纯黑隔断底图 + 预先无动画完成 AutoLayout + 临界阻尼空间滑移，彻底自然丝滑
+    /// 点击顶部微缩多屏胶囊：纯黑隔断底图 + 预先无动画完成 AutoLayout + 临界阻尼空间滑移，支持物理屏与 📷 摄像头无缝互切
     func switchDisplayAnimated(to targetIndex: Int) {
-        guard targetIndex != session.currentDisplay, session.phase == .live else { return }
-        let list = session.orderedDisplays
-        guard let curIdx = list.firstIndex(where: { $0.index == session.currentDisplay }),
+        guard targetIndex != session.activeStageIndex, session.phase == .live else { return }
+        let list = session.stageDisplays
+        guard let curIdx = list.firstIndex(where: { $0.index == session.activeStageIndex }),
               let dstIdx = list.firstIndex(where: { $0.index == targetIndex }) else {
-            session.selectDisplay(targetIndex)
+            session.selectStageDisplay(targetIndex)
             return
         }
         cleanupSwipeOverlays()
@@ -1664,7 +1726,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         session.decoder.expectNewDisplayFrame { [weak self] in
             self?.handleNewDisplayFrameReady(for: targetIndex)
         }
-        session.selectDisplay(targetIndex)
+        session.selectStageDisplay(targetIndex)
 
         let fallback = DispatchWorkItem { [weak self] in
             self?.swipeFrameArrived = true
@@ -2088,6 +2150,21 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         }
     }
 
+    /// 抵消 UIWindow 在横屏右侧注入的 59pt 对称安全区：确保浮空抽屉内 UIScrollView / NavigationStack 卡片严格左右对称
+    private func applyDrawerSafeAreaOverride(host: UIHostingController<SessionMenu>, drawerFrame: CGRect, in bounds: CGRect) {
+        let safe = view.safeAreaInsets
+        let overlapLeft = max(0, safe.left - drawerFrame.minX)
+        let overlapRight = max(0, safe.right - (bounds.width - drawerFrame.maxX))
+        let overlapTop = max(0, safe.top - drawerFrame.minY)
+        let overlapBottom = max(0, safe.bottom - (bounds.height - drawerFrame.maxY))
+        host.additionalSafeAreaInsets = UIEdgeInsets(
+            top: -overlapTop,
+            left: -overlapLeft,
+            bottom: -overlapBottom,
+            right: -overlapRight
+        )
+    }
+
     private func openMenu() {
         if menuContainer != nil {
             closeMenu()
@@ -2100,6 +2177,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         let landscape = isLandscape
         let actions = SessionMenuActions(
             keyboard: { [weak self] in self?.dismissThen { self?.setKeyboard(true) } },
+            screenshot: { [weak self] in self?.dismissThen { self?.openScreenshotEditor() } },
             fit: { [weak self] in self?.dismissThen { self?.fitScreen() } },
             rotate: UIDevice.current.userInterfaceIdiom == .phone ? { [weak self] in self?.dismissThen { self?.rotate() } } : nil,
             files: { [weak self] in self?.dismissThen { self?.pickFiles() } },
@@ -2125,7 +2203,10 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
                 sheet.preferredCornerRadius = 24
             }
             host.presentationController?.delegate = self
-            present(host, animated: true)
+            present(host, animated: true) { [weak self] in
+                self?.updateCursorLayer()
+            }
+            updateCursorLayer()
             return
         }
 
@@ -2156,8 +2237,10 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         drawer.layer.shadowOffset = CGSize(width: -6, height: 4)
 
         let host = UIHostingController(rootView: menu)
-        // 清空系统左右安全区注入：避免 ScrollView 被单侧缩进 59pt 导致卡片偏左，确保导航栏与全部卡片严格居中对称
+        // 清空系统左右安全区注入 + 抵消窗口右侧对称安全区，彻底消除 ScrollView 右侧大块留白
         host.safeAreaRegions = []
+        host.view.insetsLayoutMarginsFromSafeArea = false
+        applyDrawerSafeAreaOverride(host: host, drawerFrame: drawerFrame, in: b)
         host.view.backgroundColor = UIColor(Theme.bg)
         host.overrideUserInterfaceStyle = .dark
         host.view.frame = drawer.bounds
@@ -2191,6 +2274,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         menuPan = pan
         menuButton.isHidden = true
         displayBarContainer.isHidden = true
+        updateCursorLayer()
 
         let slideDistance = b.width - drawerFrame.minX + 20
         drawer.transform = CGAffineTransform(translationX: slideDistance, y: 0)
@@ -2264,6 +2348,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             }
         } else if let p = presentedViewController {
             p.dismiss(animated: animated) { [weak self] in
+                self?.updateCursorLayer()
                 if self?.keyboardActive == false { self?.becomeFirstResponder() }
                 completion?()
             }
@@ -2274,6 +2359,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     /// 菜单被拖下去关掉了：键盘焦点回到画面（外接键盘接着能用）
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        updateCursorLayer()
         if !keyboardActive { becomeFirstResponder() }
     }
 
@@ -2283,6 +2369,42 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         } else {
             f()
         }
+    }
+
+    /// 双击悬浮球或点击菜单「截图批注」：0 延迟定格当前高清画面，手指直接裁剪/画圈/箭头并一键发进 Mac 剪贴板或 ⌘V 粘贴
+    private func openScreenshotEditor() {
+        guard session.phase == .live, !session.viewOnly, presentedViewController == nil else { return }
+        if menuContainer != nil { closeMenu(animated: false) }
+        if keyboardActive { setKeyboard(false) }
+        guard let cg = session.decoder.snapshotImage() else {
+            app.show(L.t("shot_unavailable"))
+            return
+        }
+        let shot = UIImage(cgImage: cg)
+        let editor = ScreenshotEditor(
+            image: shot,
+            onSend: { [weak self] png, autoPaste in
+                guard let self else { return }
+                self.session.sendClipboardImage(png, autoPaste: autoPaste)
+                self.dismiss(animated: true) {
+                    self.updateCursorLayer()
+                    self.app.show(L.t("shot_smart_toast"))
+                }
+            },
+            onCancel: { [weak self] in
+                self?.dismiss(animated: true) {
+                    self?.updateCursorLayer()
+                }
+            }
+        )
+        let host = UIHostingController(rootView: editor)
+        host.modalPresentationStyle = .overFullScreen
+        host.view.backgroundColor = .black
+        host.overrideUserInterfaceStyle = .dark
+        present(host, animated: true) { [weak self] in
+            self?.updateCursorLayer()
+        }
+        updateCursorLayer()
     }
 
     private func pickFiles() {
@@ -2381,9 +2503,10 @@ final class PassthroughContainerView: UIView {
     }
 }
 
-/// 曜石悬浮球（松手自动吸附左右边缘，静置 2.8s 柔和降透明防挡画面）：轻点打开菜单，长按一键呼出 / 收起键盘
+/// 曜石悬浮球（松手自动吸附左右边缘，静置 2.8s 柔和降透明防挡画面）：轻点打开菜单，双击极速截图批注，长按一键呼出 / 收起键盘
 final class FloatingMenuButton: UIView {
     var onTap: () -> Void = {}
+    var onDoubleTap: () -> Void = {}
     var onLongPress: () -> Void = {}
     private let icon = UIImageView(image: UIImage(systemName: "circle.grid.2x2.fill"))
     private let ringLayer = CAGradientLayer()
@@ -2394,9 +2517,12 @@ final class FloatingMenuButton: UIView {
     private var area: CGRect = .zero
     private var dragging = false
     private var longFired = false
+    private var secondTapActive = false
     private var longWork: DispatchWorkItem?
+    private var tapWork: DispatchWorkItem?
     private var idleWork: DispatchWorkItem?
     private var grab = CGPoint.zero
+    private var touchStart = CGPoint.zero
     static let size: CGFloat = 46
 
     init() {
@@ -2492,28 +2618,38 @@ final class FloatingMenuButton: UIView {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         idleWork?.cancel()
-        grab = touches.first?.location(in: self) ?? .zero
+        let t = touches.first
+        grab = t?.location(in: self) ?? .zero
+        touchStart = t?.location(in: superview) ?? center
         dragging = false
         longFired = false
         longWork?.cancel()
-        let w = DispatchWorkItem { [weak self] in
-            guard let self, !self.dragging else { return }
-            self.longFired = true
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            self.pulseRing()
-            UIView.animate(withDuration: 0.16, delay: 0, usingSpringWithDamping: 0.65, initialSpringVelocity: 0.5) {
-                self.transform = CGAffineTransform(scaleX: 1.1, y: 1.1)
-            } completion: { _ in
-                UIView.animate(withDuration: 0.22, delay: 0, usingSpringWithDamping: 0.78, initialSpringVelocity: 0.4) {
-                    self.transform = .identity
+        if let pending = tapWork {
+            // 第二次按下落在双击窗口内：立刻取消单击待办并锁定为双击（不启动长按）
+            pending.cancel()
+            tapWork = nil
+            secondTapActive = true
+        } else {
+            secondTapActive = false
+            let w = DispatchWorkItem { [weak self] in
+                guard let self, !self.dragging else { return }
+                self.longFired = true
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                self.pulseRing()
+                UIView.animate(withDuration: 0.16, delay: 0, usingSpringWithDamping: 0.65, initialSpringVelocity: 0.5, options: [.allowUserInteraction, .beginFromCurrentState]) {
+                    self.transform = CGAffineTransform(scaleX: 1.1, y: 1.1)
+                } completion: { _ in
+                    UIView.animate(withDuration: 0.22, delay: 0, usingSpringWithDamping: 0.78, initialSpringVelocity: 0.4, options: [.allowUserInteraction, .beginFromCurrentState]) {
+                        self.transform = .identity
+                    }
                 }
+                self.scheduleIdleDim()
+                self.onLongPress()
             }
-            self.scheduleIdleDim()
-            self.onLongPress()
+            longWork = w
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.38, execute: w)
         }
-        longWork = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.38, execute: w)
-        UIView.animate(withDuration: 0.16, delay: 0, usingSpringWithDamping: 0.72, initialSpringVelocity: 0.4) {
+        UIView.animate(withDuration: 0.14, delay: 0, usingSpringWithDamping: 0.72, initialSpringVelocity: 0.4, options: [.allowUserInteraction, .beginFromCurrentState]) {
             self.transform = CGAffineTransform(scaleX: 0.91, y: 0.91)
             self.alpha = 1
         }
@@ -2522,8 +2658,11 @@ final class FloatingMenuButton: UIView {
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let t = touches.first, let sv = superview, !longFired else { return }
         let p = t.location(in: sv)
-        if !dragging, hypot(p.x - center.x, p.y - center.y) < 10 { return }
+        if !dragging, hypot(p.x - touchStart.x, p.y - touchStart.y) < 12 { return }
         longWork?.cancel()
+        tapWork?.cancel()
+        tapWork = nil
+        secondTapActive = false
         dragging = true
         frame.origin = CGPoint(x: p.x - grab.x, y: p.y - grab.y)
     }
@@ -2531,7 +2670,7 @@ final class FloatingMenuButton: UIView {
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         longWork?.cancel()
         longWork = nil
-        UIView.animate(withDuration: 0.22, delay: 0, usingSpringWithDamping: 0.75, initialSpringVelocity: 0.4) {
+        UIView.animate(withDuration: 0.18, delay: 0, usingSpringWithDamping: 0.75, initialSpringVelocity: 0.4, options: [.allowUserInteraction, .beginFromCurrentState]) {
             self.transform = .identity
             self.alpha = 0.92
         }
@@ -2546,18 +2685,31 @@ final class FloatingMenuButton: UIView {
             UserDefaults.standard.set(right, forKey: "menu.right")
             UserDefaults.standard.set(yFraction, forKey: "menu.y")
             dragging = false
-            UIView.animate(withDuration: 0.34, delay: 0, usingSpringWithDamping: 0.76, initialSpringVelocity: 0.5) { self.layoutIn(self.area) }
+            UIView.animate(withDuration: 0.34, delay: 0, usingSpringWithDamping: 0.76, initialSpringVelocity: 0.5, options: [.allowUserInteraction, .beginFromCurrentState]) { self.layoutIn(self.area) }
+        } else if secondTapActive {
+            secondTapActive = false
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            pulseRing()
+            onDoubleTap()
         } else {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            onTap()
+            let w = DispatchWorkItem { [weak self] in
+                self?.tapWork = nil
+                self?.onTap()
+            }
+            tapWork = w
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.28, execute: w)
         }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         longWork?.cancel()
         longWork = nil
+        tapWork?.cancel()
+        tapWork = nil
         dragging = false
         longFired = false
+        secondTapActive = false
         transform = .identity
         layoutIn(area)
         scheduleIdleDim()

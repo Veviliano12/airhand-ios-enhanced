@@ -242,6 +242,17 @@ pub enum HostMsg {
         #[n(3)]
         error: Option<String>,
     },
+    /// 被控端远程摄像头画面状态（受控端不显示本地预览窗口，仅传给已配对的控制端）。
+    /// 使用高位编号 101，旧版本控制端按 framing 兼容规则自动跳过不断开
+    #[n(101)]
+    Camera {
+        #[n(0)]
+        available: bool,
+        #[n(1)]
+        on: bool,
+        #[n(2)]
+        error: Option<String>,
+    },
 }
 
 open_enum! {
@@ -318,7 +329,8 @@ impl HostMsg {
             | HostMsg::Direct(_)
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
-            | HostMsg::BatteryAwake { .. } => SessionLane::Control,
+            | HostMsg::BatteryAwake { .. }
+            | HostMsg::Camera { .. } => SessionLane::Control,
         }
     }
 }
@@ -699,6 +711,20 @@ pub enum ControllerMsg {
         #[n(0)]
         on: bool,
     },
+    /// 打开 / 关闭被控端远程摄像头画面传输（不弹窗，直接切画面流）。旧版被控端按高位编号自动跳过
+    #[n(101)]
+    Camera {
+        #[n(0)]
+        on: bool,
+    },
+    /// 控制端发来的截图/批注图片（PNG 字节，走大块通道），写入被控端系统剪贴板，可选写入完成后自动按粘贴快捷键
+    #[n(102)]
+    ClipboardImage {
+        #[cbor(n(0), with = "minicbor::bytes")]
+        png: Vec<u8>,
+        #[cbor(n(1), default)]
+        auto_paste: bool,
+    },
 }
 
 impl ControllerMsg {
@@ -706,7 +732,7 @@ impl ControllerMsg {
         match self {
             Self::Files(Some(m)) => m.lane(),
             Self::Files(None) => SessionLane::Control,
-            Self::Clipboard { .. } => SessionLane::Bulk,
+            Self::Clipboard { .. } | Self::ClipboardImage { .. } => SessionLane::Bulk,
             Self::Input { .. }
             | Self::Settings(_)
             | Self::RequestKeyframe { .. }
@@ -716,7 +742,8 @@ impl ControllerMsg {
             | Self::Direct(_)
             | Self::Mic { .. }
             | Self::Privacy { .. }
-            | Self::BatteryAwake { .. } => SessionLane::Control,
+            | Self::BatteryAwake { .. }
+            | Self::Camera { .. } => SessionLane::Control,
         }
     }
 }
@@ -818,6 +845,8 @@ pub enum HostDatagram {
 
 /// 剪贴板同步的文本上限
 pub const MAX_CLIPBOARD_TEXT: usize = 1 << 20;
+/// 剪贴板图片（PNG）上限（1.8 MiB，安全落在 MAX_BULK_MSG = 2 MiB 内）
+pub const MAX_CLIPBOARD_IMAGE: usize = 1800 * 1024;
 
 /// 输入在路上（控制端的队列、网络）耗了这么久就过时了：控制端不再发，被控端收到了也不执行
 /// （见模块说明的"过时的输入"）

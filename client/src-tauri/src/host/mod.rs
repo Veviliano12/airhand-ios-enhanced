@@ -236,6 +236,21 @@ impl HostService {
                     });
                 }
             });
+            let hub_cam = hub.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut rx = capture::camera::active_changes();
+                while rx.changed().await.is_ok() {
+                    let active = *rx.borrow();
+                    hub_cam.send_if_modified(|s| {
+                        if s.host.camera_active == active {
+                            false
+                        } else {
+                            s.host.camera_active = active;
+                            true
+                        }
+                    });
+                }
+            });
         }
         let gate = DesktopGate::load(hub.clone());
         let (cmd, rx) = mpsc::unbounded_channel();

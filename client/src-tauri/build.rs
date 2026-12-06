@@ -38,12 +38,25 @@ fn main() {
                 .flag("-fblocks")
                 .file(curtain)
                 .compile("airhand_curtain");
+            // 远程摄像头后台采集（见 src/host/capture/camera.rs）
+            let cam = "src/host/capture/camera_mac.m";
+            println!("cargo:rerun-if-changed={cam}");
+            cc::Build::new()
+                .std("gnu11")
+                .flag("-fobjc-arc")
+                .flag("-fblocks")
+                .file(cam)
+                .compile("airhand_cam");
             awdl_helper();
             for framework in [
                 "AppKit",
+                "ApplicationServices",
                 "AVFAudio",
+                "AVFoundation",
                 "CoreAudio",
                 "CoreGraphics",
+                "CoreMedia",
+                "CoreVideo",
                 "Foundation",
             ] {
                 println!("cargo:rustc-link-lib=framework={framework}");

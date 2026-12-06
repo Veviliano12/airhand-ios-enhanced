@@ -246,13 +246,13 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
         let label = if on {
             let dur = st.host.battery_awake_elapsed.as_deref().unwrap_or("<1m");
             tr!(
-                "★ 电池合盖不休眠（已开启 · ⚡ {dur}）",
-                "★ Battery Lid-Awake (On · ⚡ {dur})"
+                "★ 合盖随身走（已开启 · ⚡ {dur}）",
+                "★ Lid-Closed On the Go (On · ⚡ {dur})"
             )
         } else {
             tr!(
-                "★ 电池合盖不休眠（带着走）",
-                "★ Battery Lid-Awake (On the Go)"
+                "★ 合盖随身走",
+                "★ Lid-Closed On the Go"
             )
         };
         menu.append(&CheckMenuItem::with_id(
@@ -262,6 +262,16 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
             true,
             on,
             None::<&str>,
+        )?)?;
+    }
+    if st.shows_host() && st.host.camera_active {
+        menu.append(&item(
+            app,
+            "stop_camera",
+            tr!(
+                "📷 远程摄像头正在传输（点击关闭）",
+                "📷 Remote Camera Active (Click to Stop)"
+            ),
         )?)?;
     }
     // 远程控制时暂停隔空投送（macOS，见 crate::awdl）：本机被控制、控制别人都算，两种模式里都有
@@ -827,11 +837,18 @@ pub fn refresh(app: &AppHandle, st: &AppStatus) {
     // macOS 顶部菜单栏直观显示 ⚡ <1m（与 MacAwake 一致，不点开菜单也能一眼确认是否处于合盖不休眠状态）
     #[cfg(target_os = "macos")]
     {
-        let bar_title = if st.shows_host() && st.host.battery_awake == Some(true) {
+        let mut parts: Vec<String> = Vec::new();
+        if st.shows_host() && st.host.battery_awake == Some(true) {
             let dur = st.host.battery_awake_elapsed.as_deref().unwrap_or("<1m");
-            format!(" ⚡ {dur}")
-        } else {
+            parts.push(format!("⚡ {dur}"));
+        }
+        if st.shows_host() && st.host.camera_active {
+            parts.push("📷".to_string());
+        }
+        let bar_title = if parts.is_empty() {
             String::new()
+        } else {
+            format!(" {}", parts.join(" "))
         };
         let _ = tray.set_title(Some(bar_title));
     }

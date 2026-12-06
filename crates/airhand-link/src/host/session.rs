@@ -144,6 +144,8 @@ pub enum Request {
     View(Vec<StreamView>),
     /// 控制端复制了文本（不会超过 [`airhand_proto::session::MAX_CLIPBOARD_TEXT`]）
     Clipboard(String),
+    /// 控制端发来的截图/批注图片（PNG 字节），写入被控端系统剪贴板，可选自动粘贴
+    ClipboardImage { png: Vec<u8>, auto_paste: bool },
     /// 控制端复制了文件（见 [`crate::files`]）：放进本机剪贴板，本机有程序粘贴时才去取内容。
     /// 放好了（放不了也要）调用 [`crate::files::RemoteOffer::ready`]
     ClipboardFiles(crate::files::RemoteOffer),
@@ -155,6 +157,8 @@ pub enum Request {
     Privacy(bool),
     /// 打开 / 关闭 macOS 电池合盖不休眠（带着走模式）。不支持的平台什么也不做
     BatteryAwake(bool),
+    /// 打开 / 关闭被控端远程摄像头画面。不支持的平台什么也不做
+    Camera(bool),
 }
 
 /// 控制端要看的显示器（[`Request::View`]）落到这台被控端上（`displays` 个显示器，最多同时发 `max` 路）：

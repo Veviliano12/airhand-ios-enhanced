@@ -21,7 +21,8 @@ use airhand_proto::datagram;
 use airhand_proto::framing;
 use airhand_proto::handshake::{Confirm, PublicKey};
 use airhand_proto::session::{
-    ControllerDatagram, ControllerMsg, DirectOffer, HostDatagram, InputEvent, MAX_CLIPBOARD_TEXT,
+    ControllerDatagram, ControllerMsg, DirectOffer, HostDatagram, InputEvent, MAX_CLIPBOARD_IMAGE,
+    MAX_CLIPBOARD_TEXT,
     QualitySettings, StreamView,
 };
 use airhand_proto::{MAX_STREAMS, SessionLane};
@@ -260,10 +261,20 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
             return None;
         }
         ControllerMsg::Clipboard { text } => Request::Clipboard(text),
+        ControllerMsg::ClipboardImage { png, .. }
+            if png.is_empty() || png.len() > MAX_CLIPBOARD_IMAGE =>
+        {
+            warn!(len = png.len(), "ignoring an invalid clipboard image");
+            return None;
+        }
+        ControllerMsg::ClipboardImage { png, auto_paste } => {
+            Request::ClipboardImage { png, auto_paste }
+        }
         ControllerMsg::Audio { enabled } => Request::Audio(enabled),
         ControllerMsg::Mic { enabled } => Request::Mic(enabled),
         ControllerMsg::Privacy { on } => Request::Privacy(on),
         ControllerMsg::BatteryAwake { on } => Request::BatteryAwake(on),
+        ControllerMsg::Camera { on } => Request::Camera(on),
         // 直连的回答交给直连任务，剪贴板里的文件交给 Files（都在读任务里）
         ControllerMsg::Direct(_) | ControllerMsg::Files(_) => return None,
     })
