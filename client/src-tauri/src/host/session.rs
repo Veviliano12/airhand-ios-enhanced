@@ -398,6 +398,9 @@ impl Desktop {
             on_ac: st.on_ac,
             battery_pct: st.battery_pct,
             error: st.error.clone(),
+            thermal_level: st.thermal_level,
+            cpu_pct: st.cpu_pct,
+            temp_c: st.temp_c,
         })?;
         self.battery_awake_sent = Some(st);
         Ok(())

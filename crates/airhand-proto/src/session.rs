@@ -241,6 +241,15 @@ pub enum HostMsg {
         battery_pct: Option<u8>,
         #[n(3)]
         error: Option<String>,
+        /// macOS 热压力等级（`NSProcessInfo.thermalState`：0正常 / 1偏温 / 2过热 / 3严重过热）
+        #[cbor(n(4), default)]
+        thermal_level: Option<u8>,
+        /// 系统总体 CPU 占用百分比（0..=100）
+        #[cbor(n(5), default)]
+        cpu_pct: Option<u8>,
+        /// 可选电池温度（°C，仅系统提供 `Temperature` 键时上报）
+        #[cbor(n(6), default)]
+        temp_c: Option<f32>,
     },
     /// 被控端远程摄像头画面状态（受控端不显示本地预览窗口，仅传给已配对的控制端）。
     /// 使用高位编号 101，旧版本控制端按 framing 兼容规则自动跳过不断开
@@ -332,6 +341,39 @@ impl HostMsg {
             | HostMsg::BatteryAwake { .. }
             | HostMsg::Camera { .. } => SessionLane::Control,
         }
+    }
+}
+
+/// 防过热告警阈值常量（合盖随身走热保护）
+pub const OVERHEAT_THERMAL_LEVEL: u8 = 2;
+pub const OVERHEAT_CPU_PCT: u8 = 85;
+pub const OVERHEAT_CPU_STREAK: u8 = 2;
+
+/// 防过热判定器：`thermal_level >= 2` 或（合盖随身走开启 + 未插电 + `cpu_pct >= 85` 连续 2 个采样周期）触发告警
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct OverheatDetector {
+    high_cpu_streak: u8,
+}
+
+impl OverheatDetector {
+    pub fn evaluate(
+        &mut self,
+        awake_on: bool,
+        on_ac: bool,
+        thermal_level: Option<u8>,
+        cpu_pct: Option<u8>,
+    ) -> bool {
+        if !awake_on {
+            self.high_cpu_streak = 0;
+            return false;
+        }
+        let thermal_hot = thermal_level.is_some_and(|l| l >= OVERHEAT_THERMAL_LEVEL);
+        if !on_ac && cpu_pct.is_some_and(|c| c >= OVERHEAT_CPU_PCT) {
+            self.high_cpu_streak = self.high_cpu_streak.saturating_add(1);
+        } else {
+            self.high_cpu_streak = 0;
+        }
+        thermal_hot || self.high_cpu_streak >= OVERHEAT_CPU_STREAK
     }
 }
 
@@ -1343,5 +1385,101 @@ mod tests {
             serde_json::from_value::<StreamView>(json!({ "display": 2 })).unwrap(),
             StreamView::display(2)
         );
+    }
+
+    /// `HostMsg::BatteryAwake` 热压力 / CPU / 温度扩展字段 CBOR 编解码与旧版 4 字段载荷向后兼容
+    #[test]
+    fn battery_awake_telemetry_cbor_roundtrip_and_compat() {
+        let msg = HostMsg::BatteryAwake {
+            on: true,
+            on_ac: false,
+            battery_pct: Some(78),
+            error: None,
+            thermal_level: Some(2),
+            cpu_pct: Some(89),
+            temp_c: Some(41.5),
+        };
+        let bytes = minicbor::to_vec(&msg).unwrap();
+        let decoded: HostMsg = minicbor::decode(&bytes).unwrap();
+        match decoded {
+            HostMsg::BatteryAwake {
+                on,
+                on_ac,
+                battery_pct,
+                error,
+                thermal_level,
+                cpu_pct,
+                temp_c,
+            } => {
+                assert!(on);
+                assert!(!on_ac);
+                assert_eq!(battery_pct, Some(78));
+                assert_eq!(error, None);
+                assert_eq!(thermal_level, Some(2));
+                assert_eq!(cpu_pct, Some(89));
+                assert_eq!(temp_c, Some(41.5));
+            }
+            other => panic!("expected BatteryAwake, got {other:?}"),
+        }
+
+        // 模拟旧版 4 字段 BatteryAwake 报文：解码到新版时扩展字段必须全部回退为 None
+        #[derive(Encode)]
+        enum LegacyHostMsg {
+            #[n(100)]
+            BatteryAwake {
+                #[n(0)]
+                on: bool,
+                #[n(1)]
+                on_ac: bool,
+                #[n(2)]
+                battery_pct: Option<u8>,
+                #[n(3)]
+                error: Option<String>,
+            },
+        }
+        let legacy = minicbor::to_vec(LegacyHostMsg::BatteryAwake {
+            on: true,
+            on_ac: true,
+            battery_pct: Some(95),
+            error: None,
+        })
+        .unwrap();
+        match minicbor::decode::<HostMsg>(&legacy).unwrap() {
+            HostMsg::BatteryAwake {
+                on,
+                on_ac,
+                battery_pct,
+                error,
+                thermal_level,
+                cpu_pct,
+                temp_c,
+            } => {
+                assert!(on);
+                assert!(on_ac);
+                assert_eq!(battery_pct, Some(95));
+                assert_eq!(error, None);
+                assert_eq!(thermal_level, None);
+                assert_eq!(cpu_pct, None);
+                assert_eq!(temp_c, None);
+            }
+            other => panic!("expected BatteryAwake from legacy bytes, got {other:?}"),
+        }
+    }
+
+    /// 过热告警阈值判定：热压力 >= 2 立即触发；未插电且 CPU >= 85% 需连续 2 个周期触发；插电或关闭合盖随身走不触发
+    #[test]
+    fn overheat_detector_thresholds() {
+        let mut d = OverheatDetector::default();
+        assert!(!d.evaluate(false, false, Some(3), Some(99)));
+        assert!(!d.evaluate(true, false, Some(0), Some(40)));
+        assert!(!d.evaluate(true, false, Some(1), Some(60)));
+        assert!(d.evaluate(true, true, Some(2), Some(20)));
+        assert!(d.evaluate(true, false, Some(3), Some(10)));
+        assert!(!d.evaluate(true, true, Some(0), Some(92)));
+        assert!(!d.evaluate(true, true, Some(0), Some(95)));
+        assert!(!d.evaluate(true, false, Some(1), Some(85)));
+        assert!(d.evaluate(true, false, Some(1), Some(88)));
+        assert!(!d.evaluate(true, false, Some(0), Some(50)));
+        assert!(!d.evaluate(true, false, Some(0), Some(90)));
     }
 }

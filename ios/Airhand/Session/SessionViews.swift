@@ -74,58 +74,38 @@ struct SessionBanner: View {
 
     var body: some View {
         VStack(spacing: 8) {
+            if session.overheatAlertActive, let reason = session.overheatAlertReason, session.phase == .live {
+                ObsidianBanner(
+                    leading: .icon("flame.fill", DesignTokens.Semantic.thermalCritical),
+                    text: reason,
+                    actionTitle: L.t("overheat_turn_off_btn"),
+                    actionDestructive: true,
+                    onAction: { session.setBatteryAwake(false) },
+                    onDismiss: { session.dismissOverheatAlert() },
+                    cornerRadius: DesignTokens.Radius.lg,
+                    lineLimit: 2
+                )
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
             if session.cameraOn && session.phase == .live {
-                HStack(spacing: 10) {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(Color(hex: 0xFF4D6D))
-                            .frame(width: 7, height: 7)
-                            .shadow(color: Color(hex: 0xFF4D6D).opacity(0.9), radius: 5)
-                        Text(L.t("camera_live_banner"))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .fixedSize()
-                    }
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        session.setCameraPinned(false)
-                    } label: {
-                        Text(L.t("camera_stop_btn"))
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.white)
-                            .fixedSize()
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(Theme.gradient, in: Capsule())
-                    }
-                    .buttonStyle(TactileButtonStyle(scale: 0.92))
-                }
-                .padding(.leading, 13)
-                .padding(.trailing, 7)
-                .padding(.vertical, 6)
-                .background(ObsidianGlassBackground(cornerRadius: 999, opacity: 0.9))
+                ObsidianBanner(
+                    leading: .liveDot(DesignTokens.Semantic.liveDot),
+                    text: L.t("camera_live_banner"),
+                    actionTitle: L.t("camera_stop_btn"),
+                    onAction: { session.setCameraPinned(false) }
+                )
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
             if let t = app.toast {
-                HStack(spacing: 10) {
-                    Text(t.text)
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(.white)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .layoutPriority(1)
-                    if let a = t.action {
-                        Button(a) {
-                            app.toastAction?()
-                            app.toast = nil
-                        }
-                        .font(.footnote.weight(.bold))
-                        .foregroundStyle(Theme.c3)
-                        .fixedSize()
+                ObsidianBanner(
+                    leading: .none,
+                    text: t.text,
+                    actionTitle: t.action,
+                    onAction: t.action == nil ? nil : {
+                        app.toastAction?()
+                        app.toast = nil
                     }
-                }
-                .padding(.horizontal, 14).padding(.vertical, 9)
-                .background(ObsidianGlassBackground(cornerRadius: 999, opacity: 0.9))
+                )
                 .transition(.move(edge: .top).combined(with: .opacity))
                 .task(id: t.id) {
                     try? await Task.sleep(for: .seconds(t.action == nil ? 2.4 : 6))
@@ -133,38 +113,23 @@ struct SessionBanner: View {
                 }
             }
             ForEach(lines, id: \.0) { k, text, color in
-                Button {
-                    if k == "awdl" { UserDefaults.standard.set(true, forKey: "notice.dismissed.awdl") }
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) { _ = hidden.insert(k) }
-                    onLayoutChange()
-                } label: {
-                    HStack(alignment: .center, spacing: 9) {
-                        Image(systemName: color == Theme.warn ? "exclamationmark.triangle.fill" : "eye")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(color)
-                        Text(text)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.white)
-                            .lineLimit(3)
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .layoutPriority(1)
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(Color.white.opacity(0.7))
-                            .frame(width: 20, height: 20)
-                            .background(Color.white.opacity(0.1), in: Circle())
-                    }
-                    .padding(.horizontal, 13).padding(.vertical, 9)
-                    .background(ObsidianGlassBackground(cornerRadius: 15, opacity: 0.9))
-                }
-                .buttonStyle(TactileButtonStyle(scale: 0.97))
+                ObsidianBanner(
+                    leading: .icon(color == Theme.warn ? "exclamationmark.triangle.fill" : "eye", color),
+                    text: text,
+                    onDismiss: {
+                        if k == "awdl" { UserDefaults.standard.set(true, forKey: "notice.dismissed.awdl") }
+                        withAnimation(DesignTokens.Motion.banner) { _ = hidden.insert(k) }
+                        onLayoutChange()
+                    },
+                    cornerRadius: DesignTokens.Radius.lg,
+                    lineLimit: 3
+                )
                 .task(id: k) {
                     // 非致命 Wi-Fi 隔空投送提示 5 秒后自动收起并记住，不再反复挡画面
                     if k == "awdl" {
                         try? await Task.sleep(for: .seconds(5))
                         UserDefaults.standard.set(true, forKey: "notice.dismissed.awdl")
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) { _ = hidden.insert(k) }
+                        withAnimation(DesignTokens.Motion.banner) { _ = hidden.insert(k) }
                         onLayoutChange()
                     }
                 }
@@ -175,6 +140,7 @@ struct SessionBanner: View {
         .onChange(of: lines.map(\.0)) { _, _ in onLayoutChange() }
         .onChange(of: app.toast?.id) { _, _ in onLayoutChange() }
         .onChange(of: session.cameraOn) { _, _ in onLayoutChange() }
+        .onChange(of: session.overheatAlertActive) { _, _ in onLayoutChange() }
         .preferredColorScheme(.dark)
     }
 }
@@ -204,43 +170,6 @@ struct NavKeysBar: View {
                 .frame(width: 64, height: 44).contentShape(Rectangle())
         }
         .accessibilityLabel(L.t("action_\(a.rawValue)"))
-    }
-}
-
-/// 统一触感按压样式：精致物理回弹微缩（适用于胶囊按钮、工具栏键帽、抽屉磁贴）
-struct TactileButtonStyle: ButtonStyle {
-    var scale: CGFloat = 0.94
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? scale : 1)
-            .brightness(configuration.isPressed ? 0.08 : 0)
-            .animation(.spring(response: 0.22, dampingFraction: 0.72), value: configuration.isPressed)
-    }
-}
-
-/// 高对比曜石玻璃背景（无论背后的远程电脑画面是纯白网页还是暗色 IDE，始终深邃通透、文字清晰锐利）
-private struct ObsidianGlassBackground: View {
-    var cornerRadius: CGFloat = 999
-    var opacity: Double = 0.86
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        ZStack {
-            shape.fill(.thinMaterial)
-            shape.fill(Color(hex: 0x0B0E17).opacity(opacity))
-        }
-        .overlay(
-            shape.stroke(
-                LinearGradient(
-                    colors: [Color.white.opacity(0.24), Color.white.opacity(0.06)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                ),
-                lineWidth: 0.75
-            )
-        )
-        .shadow(color: .black.opacity(0.46), radius: 14, y: 5)
     }
 }
 
@@ -279,9 +208,9 @@ struct DisplayQuickBar: View {
         .fixedSize()
         .background {
             Capsule()
-                .fill(Color(hex: 0x0B0E17).opacity(0.74))
+                .fill(DesignTokens.Surface.chrome.opacity(0.74))
                 .overlay(
-                    Capsule().stroke(Color.white.opacity(0.18), lineWidth: 0.6)
+                    Capsule().stroke(DesignTokens.Stroke.medium, lineWidth: 0.6)
                 )
         }
         .shadow(color: .black.opacity(0.36), radius: 6, y: 2)
@@ -301,7 +230,7 @@ struct DisplayQuickBar: View {
                         .font(.system(size: 9, weight: .bold))
                     if selected {
                         Circle()
-                            .fill(Color(hex: 0xFF4D6D))
+                            .fill(DesignTokens.Semantic.liveDot)
                             .frame(width: 4, height: 4)
                     }
                 } else {
@@ -392,7 +321,7 @@ struct DisplaySwitchHUD: View {
                 .padding(.trailing, 13)
                 .padding(.vertical, 7)
                 .fixedSize()
-                .background(ObsidianGlassBackground(cornerRadius: 999, opacity: 0.88))
+                .background(ObsidianGlass(cornerRadius: DesignTokens.Radius.pill, opacity: 0.88))
                 .transition(.scale(scale: 0.92).combined(with: .opacity))
             }
         }
@@ -441,14 +370,14 @@ private struct KeycapBackground: View {
         Group {
             switch style {
             case .normal:
-                shape.fill(Color(hex: 0x262C3D))
-                    .overlay(shape.stroke(Color.white.opacity(0.11), lineWidth: 0.6))
+                shape.fill(DesignTokens.Surface.keyNormal)
+                    .overlay(shape.stroke(DesignTokens.Stroke.subtle, lineWidth: 0.6))
                     .shadow(color: .black.opacity(0.35), radius: 1, y: 1)
             case .subtle:
-                shape.fill(Color(hex: 0x1E2332))
-                    .overlay(shape.stroke(Color.white.opacity(0.09), lineWidth: 0.6))
+                shape.fill(DesignTokens.Surface.keyMuted)
+                    .overlay(shape.stroke(DesignTokens.Stroke.hairline, lineWidth: 0.6))
             case .combo:
-                shape.fill(Color(hex: 0x1A2945))
+                shape.fill(DesignTokens.Surface.keyAccent)
                     .overlay(shape.stroke(Theme.c3.opacity(0.38), lineWidth: 0.75))
                     .shadow(color: .black.opacity(0.32), radius: 1, y: 1)
             case .activeOnce:
@@ -603,6 +532,7 @@ struct KeyBar: View {
     let onSendCompose: () -> Void
     let onPasteType: () -> Void
     let onPasteSync: () -> Void
+    let onVoice: () -> Void
     let hide: () -> Void
 
     private var isMac: Bool { os == .mac }
@@ -659,7 +589,7 @@ struct KeyBar: View {
         .animation(.spring(response: 0.28, dampingFraction: 0.86), value: state.composeMode)
         .background(
             ZStack {
-                Color(hex: 0x1A1C23).opacity(0.96)
+                DesignTokens.Surface.dock.opacity(0.96)
                 LinearGradient(
                     colors: [Color.white.opacity(0.05), Color.clear],
                     startPoint: .top,
@@ -691,7 +621,7 @@ struct KeyBar: View {
 
     private var composeStrip: some View {
         HStack(spacing: 6) {
-            // 切回快捷键栏
+            // 切回快捷键栏 + 纯语音输入入口
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 onToggleCompose()
@@ -704,6 +634,19 @@ struct KeyBar: View {
             }
             .buttonStyle(TactileButtonStyle())
             .accessibilityLabel(L.t("kb_mode_direct"))
+
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                onVoice()
+            } label: {
+                Image(systemName: "mic.fill")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(Theme.c3)
+                    .frame(width: 32, height: 32)
+                    .background(KeycapBackground(style: .subtle))
+            }
+            .buttonStyle(TactileButtonStyle())
+            .accessibilityLabel(L.t("menu_voice"))
 
             HStack(spacing: 6) {
                 ComposeTextFieldRepresentable(
@@ -730,7 +673,7 @@ struct KeyBar: View {
                 }
             }
             .padding(.horizontal, 10)
-            .background(Color(hex: 0x090B12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(DesignTokens.Surface.input, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.sm, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .stroke(Theme.c3.opacity(0.32), lineWidth: 0.85)
@@ -782,7 +725,20 @@ struct KeyBar: View {
 
     private var toolbarStrip: some View {
         HStack(spacing: 4) {
-            // 左侧固定：一键切单行文字输入条 + 一键粘贴
+            // 左侧固定：纯语音悬浮输入 + 一键切单行文字输入条 + 一键粘贴
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                onVoice()
+            } label: {
+                Image(systemName: "mic.fill")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(Theme.c3)
+                    .frame(width: 32, height: 32)
+                    .background(KeycapBackground(style: .subtle))
+            }
+            .buttonStyle(TactileButtonStyle())
+            .accessibilityLabel(L.t("menu_voice"))
+
             Button {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 onToggleCompose()
@@ -927,7 +883,7 @@ struct KeyBar: View {
         } label: {
             Text(label)
                 .font(.system(size: 12.5, weight: .bold))
-                .foregroundStyle(Color(hex: 0x5CE1FF))
+                .foregroundStyle(DesignTokens.Semantic.cyanGlow)
                 .frame(minWidth: 38, minHeight: 32)
                 .padding(.horizontal, 7)
                 .background(KeycapBackground(style: .combo))

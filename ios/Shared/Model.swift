@@ -182,12 +182,18 @@ enum PrivacyState: String, CaseIterable {
     var usable: Bool { self != .unavailable && self != .notAllowed }
 }
 
-/// macOS 被控端的「★ 电池合盖不休眠（带着走模式）」状态与实时供电信息
+/// macOS 被控端的「合盖随身走」状态与实时供电 / 热压力 / CPU 负载信息
 struct BatteryAwakeState: Equatable {
     var on: Bool
     var onAc: Bool
     var batteryPct: Int?
     var error: String?
+    /// macOS `NSProcessInfo.thermalState`：0正常 / 1偏温 / 2过热 / 3严重过热
+    var thermalLevel: Int?
+    /// 系统总体 CPU 占用百分比（0...100）
+    var cpuPct: Int?
+    /// 可选电池温度（°C，仅部分 Mac 提供）
+    var tempC: Double?
 }
 
 /// 被控端的远程摄像头查看状态（受控端不显示任何本地窗口）

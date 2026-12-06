@@ -60,8 +60,13 @@ final class RemoteSession {
     private(set) var privacyState: PrivacyState?
     /// 没能打开防窥的原因（英文技术信息，对方给的）
     private(set) var privacyDetail: String?
-    /// macOS 被控端的「★ 电池合盖不休眠（带着走模式）」状态；不支持的被控端为 nil
+    /// macOS 被控端的「合盖随身走」状态；不支持的被控端为 nil
     private(set) var batteryAwake: BatteryAwakeState?
+    /// 防过热告警状态：当 thermal_level >= 2 或（未插电且 CPU >= 85% 连续 2 个周期）时弹出一次，可关闭或恢复后自动消除
+    private(set) var overheatAlertReason: String?
+    var overheatAlertActive: Bool { overheatAlertReason != nil && batteryAwake?.on == true }
+    @ObservationIgnored private var highCpuUnpluggedStreak = 0
+    @ObservationIgnored private var overheatAlertDismissed = false
     /// 被控端的远程摄像头状态；不支持的被控端为 nil
     private(set) var camera: CameraState?
     /// 方案 A：是否将远程摄像头作为一块虚拟屏幕挂载进顶部多屏胶囊与双指滑屏列表（切回桌面时自动停止硬件采集、保留快捷槽位）
@@ -246,6 +251,9 @@ final class RemoteSession {
                     self.privacyState = nil
                     self.privacyDetail = nil
                     self.batteryAwake = nil
+                    self.overheatAlertReason = nil
+                    self.highCpuUnpluggedStreak = 0
+                    self.overheatAlertDismissed = false
                     self.camera = nil
                     self.cameraPinned = false
                 }
@@ -326,6 +334,9 @@ final class RemoteSession {
             self.privacyState = nil
             self.privacyDetail = nil
             self.batteryAwake = nil
+            self.overheatAlertReason = nil
+            self.highCpuUnpluggedStreak = 0
+            self.overheatAlertDismissed = false
             self.camera = nil
             self.cameraPinned = false
         }
@@ -509,11 +520,15 @@ final class RemoteSession {
                 on: e.bool("on"),
                 onAc: e.bool("onAc"),
                 batteryPct: e.int("batteryPct"),
-                error: e.str("error")
+                error: e.str("error"),
+                thermalLevel: e.int("thermalLevel"),
+                cpuPct: e.int("cpuPct"),
+                tempC: e.dbl("tempC")
             )
             main {
                 let prevErr = self.batteryAwake?.error
                 self.batteryAwake = st
+                self.evaluateOverheat(st)
                 if let err = st.error, !err.isEmpty, err != prevErr {
                     self.app?.show(L.t("battery_awake_failed", err))
                 }
@@ -766,14 +781,54 @@ final class RemoteSession {
         privacyState = on ? .starting : .off
     }
 
-    /// 远程切换 macOS 被控端的「★ 电池合盖不休眠（带着走模式）」
+    /// 远程切换 macOS 被控端的「合盖随身走」
     func setBatteryAwake(_ on: Bool) {
         guard !viewOnly, var cur = batteryAwake, handle != 0, sid >= 0, !closed else { return }
         cur.on = on
         cur.error = nil
         batteryAwake = cur
+        if !on {
+            overheatAlertReason = nil
+            highCpuUnpluggedStreak = 0
+            overheatAlertDismissed = false
+        }
         DispatchQueue.global(qos: .userInteractive).async { [weak self] in
             self?.command { Commands.batteryAwake($0, on) }
+        }
+    }
+
+    func dismissOverheatAlert() {
+        overheatAlertDismissed = true
+        overheatAlertReason = nil
+    }
+
+    private func evaluateOverheat(_ st: BatteryAwakeState) {
+        guard st.on else {
+            highCpuUnpluggedStreak = 0
+            overheatAlertDismissed = false
+            overheatAlertReason = nil
+            return
+        }
+        let thermal = st.thermalLevel ?? 0
+        if !st.onAc, let cpu = st.cpuPct, cpu >= 85 {
+            highCpuUnpluggedStreak += 1
+        } else {
+            highCpuUnpluggedStreak = 0
+        }
+        let isThermalHot = thermal >= 2
+        let isCpuSustained = highCpuUnpluggedStreak >= 2
+        if isThermalHot || isCpuSustained {
+            if !overheatAlertDismissed {
+                if isThermalHot {
+                    let lvlText = L.t(thermal >= 3 ? "thermal_critical" : "thermal_serious")
+                    overheatAlertReason = L.t("overheat_banner_thermal", lvlText)
+                } else {
+                    overheatAlertReason = L.t("overheat_banner_cpu", st.cpuPct ?? 85)
+                }
+            }
+        } else {
+            overheatAlertDismissed = false
+            overheatAlertReason = nil
         }
     }
 

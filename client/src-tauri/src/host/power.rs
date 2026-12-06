@@ -52,13 +52,19 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 /// macOS 电池合盖不休眠（带着走模式）状态：同步给 Mac 菜单栏与所有已连接的控制端
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BatteryAwakeState {
     pub on: bool,
     pub on_ac: bool,
     pub battery_pct: Option<u8>,
     pub elapsed: Option<String>,
     pub error: Option<String>,
+    /// macOS 热压力等级（0正常 / 1偏温 / 2过热 / 3严重过热）
+    pub thermal_level: Option<u8>,
+    /// 系统总体 CPU 占用百分比（0..=100）
+    pub cpu_pct: Option<u8>,
+    /// 可选电池温度（°C，仅系统提供 `Temperature` 键时有值）
+    pub temp_c: Option<f32>,
 }
 
 impl Default for BatteryAwakeState {
@@ -69,8 +75,47 @@ impl Default for BatteryAwakeState {
             battery_pct: None,
             elapsed: None,
             error: None,
+            thermal_level: None,
+            cpu_pct: None,
+            temp_c: None,
         }
     }
+}
+
+#[allow(unused_imports)]
+pub use airhand_proto::session::{
+    OVERHEAT_CPU_PCT, OVERHEAT_CPU_STREAK, OVERHEAT_THERMAL_LEVEL, OverheatDetector,
+};
+
+/// 根据两次累积 CPU ticks `(active, total)` 计算系统 CPU 占用百分比（0..=100）
+pub fn compute_cpu_pct(prev: (u64, u64), curr: (u64, u64)) -> Option<u8> {
+    let d_active = curr.0.checked_sub(prev.0)?;
+    let d_total = curr.1.checked_sub(prev.1)?;
+    if d_total == 0 {
+        return None;
+    }
+    let pct = ((d_active.min(d_total) as f64) * 100.0 / (d_total as f64)).round();
+    Some(pct.clamp(0.0, 100.0) as u8)
+}
+
+/// 从 `ioreg -rn AppleSmartBattery` 输出中解析可选 `"Temperature" = <centi-C>`（例如 3425 -> 34.3°C）
+pub fn parse_battery_temp_c(ioreg_output: &str) -> Option<f32> {
+    for line in ioreg_output.lines() {
+        let Some(pos) = line.find("\"Temperature\"") else {
+            continue;
+        };
+        let rest = &line[pos + "\"Temperature\"".len()..];
+        let Some((_, rhs)) = rest.split_once('=') else {
+            continue;
+        };
+        let raw = rhs.trim().parse::<u32>().ok()?;
+        // AppleSmartBattery 的 Temperature 以 0.01 °C 为单位（合理范围 5°C ~ 110°C）
+        if (500..=11000).contains(&raw) {
+            let c = (raw as f32) / 100.0;
+            return Some((c * 10.0).round() / 10.0);
+        }
+    }
+    None
 }
 
 /// 低于此电量（仅电池供电时）自动关闭「电池合盖不休眠」，防止放包里耗干电量
@@ -423,6 +468,12 @@ mod imp {
 
     const MACAWAKE_BIN: &str = "/usr/local/bin/macawake";
 
+    unsafe extern "C" {
+        fn ah_thermal_state() -> i32;
+        fn ah_cpu_ticks(active_out: *mut u64, total_out: *mut u64) -> i32;
+    }
+
+    static LAST_CPU_TICKS: Mutex<Option<(u64, u64)>> = Mutex::new(None);
     static BATTERY_AWAKE_OWNED: AtomicBool = AtomicBool::new(false);
     static BATTERY_WATCHING: AtomicBool = AtomicBool::new(false);
     static BATTERY_STARTED_AT: AtomicU64 = AtomicU64::new(0);
@@ -430,6 +481,52 @@ mod imp {
         let init = probe_battery_awake_state(None);
         watch::channel(init).0
     });
+
+    /// 读取 macOS 官方 `NSProcessInfo.thermalState`（0正常 / 1偏温 / 2过热 / 3严重过热）
+    pub fn sample_thermal_level() -> Option<u8> {
+        let raw = unsafe { ah_thermal_state() };
+        (0..=3).contains(&raw).then_some(raw as u8)
+    }
+
+    fn read_cpu_ticks() -> Option<(u64, u64)> {
+        let mut active = 0u64;
+        let mut total = 0u64;
+        let ok = unsafe { ah_cpu_ticks(&mut active, &mut total) };
+        (ok != 0).then_some((active, total))
+    }
+
+    /// 采样系统总体 CPU 占用百分比（基于 `host_statistics(HOST_CPU_LOAD_INFO)` 差值，零私有 API / 零 sudo）
+    pub fn sample_cpu_pct() -> Option<u8> {
+        let mut last = LAST_CPU_TICKS.lock().unwrap();
+        let curr = read_cpu_ticks()?;
+        let prev = match *last {
+            Some(p) if curr.1 > p.1 => p,
+            _ => {
+                // 首次采样或同一 Mach 10ms tick 内连续调用：短等 60ms 取一次有效差值，避免返回空白
+                drop(last);
+                std::thread::sleep(Duration::from_millis(60));
+                let next = read_cpu_ticks()?;
+                let mut guard = LAST_CPU_TICKS.lock().unwrap();
+                *guard = Some(next);
+                return super::compute_cpu_pct(curr, next);
+            }
+        };
+        *last = Some(curr);
+        super::compute_cpu_pct(prev, curr)
+    }
+
+    /// 尝试从 `ioreg -rn AppleSmartBattery` 读取电池温度（部分 Mac 无此键时静默返回 `None`）
+    fn sample_battery_temp_c() -> Option<f32> {
+        let out = Command::new("/usr/sbin/ioreg")
+            .args(["-rn", "AppleSmartBattery"])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        super::parse_battery_temp_c(&text)
+    }
 
     fn now_epoch_secs() -> u64 {
         SystemTime::now()
@@ -512,6 +609,9 @@ mod imp {
             battery_pct: battery_pct(),
             elapsed,
             error,
+            thermal_level: sample_thermal_level(),
+            cpu_pct: sample_cpu_pct(),
+            temp_c: sample_battery_temp_c(),
         }
     }
 
@@ -631,7 +731,7 @@ mod imp {
             .name("airhand-battery-awake".into())
             .spawn(|| {
                 loop {
-                    std::thread::sleep(Duration::from_secs(30));
+                    std::thread::sleep(Duration::from_secs(15));
                     let st = probe_battery_awake_state(None);
                     // 低电量安全保护：未插电且电量 <= 20% 时自动关闭合盖不休眠，防止耗干电池
                     if st.on
@@ -863,5 +963,57 @@ mod tests {
         drop(host);
         set_prevent_sleep(was);
         assert_eq!(pmset(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn cpu_pct_delta_calculation() {
+        assert_eq!(compute_cpu_pct((100, 200), (150, 300)), Some(50));
+        assert_eq!(compute_cpu_pct((100, 200), (185, 300)), Some(85));
+        assert_eq!(compute_cpu_pct((100, 200), (100, 300)), Some(0));
+        assert_eq!(compute_cpu_pct((100, 200), (200, 300)), Some(100));
+        assert_eq!(compute_cpu_pct((100, 200), (100, 200)), None);
+        assert_eq!(compute_cpu_pct((200, 300), (100, 250)), None);
+    }
+
+    #[test]
+    fn parse_battery_temp_c_from_ioreg() {
+        let sample = r#"
+  |   "CycleCount" = 42
+  |   "Temperature" = 3425
+  |   "Voltage" = 12400
+"#;
+        assert_eq!(parse_battery_temp_c(sample), Some(34.3));
+        assert_eq!(parse_battery_temp_c("  |   \"CycleCount\" = 42\n"), None);
+        assert_eq!(parse_battery_temp_c("  |   \"Temperature\" = 0\n"), None);
+    }
+
+    #[test]
+    fn overheat_threshold_logic() {
+        let mut d = OverheatDetector::default();
+        // 合盖随身走关闭时绝不告警
+        assert!(!d.evaluate(false, false, Some(3), Some(99)));
+        // 正常温度 + 低 CPU 不告警
+        assert!(!d.evaluate(true, false, Some(0), Some(40)));
+        assert!(!d.evaluate(true, false, Some(1), Some(60)));
+        // 热压力 >= 2（Serious / Critical）立即告警
+        assert!(d.evaluate(true, true, Some(2), Some(20)));
+        assert!(d.evaluate(true, false, Some(3), Some(10)));
+        // 插电时高 CPU 单独不触发连续负载告警
+        assert!(!d.evaluate(true, true, Some(0), Some(92)));
+        assert!(!d.evaluate(true, true, Some(0), Some(95)));
+        // 未插电且 CPU >= 85%：第 1 个采样周期不告警，连续第 2 个采样周期触发告警
+        assert!(!d.evaluate(true, false, Some(1), Some(85)));
+        assert!(d.evaluate(true, false, Some(1), Some(88)));
+        // CPU 回落后计数器归零
+        assert!(!d.evaluate(true, false, Some(0), Some(50)));
+        assert!(!d.evaluate(true, false, Some(0), Some(90)));
+    }
+
+    #[test]
+    fn mac_thermal_and_cpu_sample_valid() {
+        let level = imp::sample_thermal_level();
+        assert!(level.is_some_and(|l| l <= 3));
+        let cpu = imp::sample_cpu_pct();
+        assert!(cpu.is_some_and(|c| c <= 100));
     }
 }
