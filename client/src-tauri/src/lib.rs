@@ -144,6 +144,18 @@ impl Hosting {
         }
     }
 
+    /// 菜单里切换"★ 电池合盖不休眠（带着走）"（macOS，见 `host::power`）
+    fn set_battery_awake(&self, hub: &StatusHub, on: bool) {
+        match self {
+            Hosting::InProcess(_) => {
+                let hub = hub.clone();
+                std::thread::spawn(move || host::set_battery_awake(&hub, on));
+            }
+            #[cfg(windows)]
+            Hosting::Service(_) => {}
+        }
+    }
+
     fn pairing(&self, cmd: PairingCmd) {
         match self {
             Hosting::InProcess(h) => {
@@ -464,6 +476,14 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
                 h.set_prevent_sleep(&state.hub, !current);
             }
             // 同上：先按原来的设置重建菜单，改好了再刷新
+            state.hub.send_modify(|_| {});
+        }
+        "battery_awake" => {
+            let state = app.state::<AppState>();
+            let current = state.hub.borrow().host.battery_awake;
+            if let (Some(current), Some(h)) = (current, &state.services.lock().unwrap().host) {
+                h.set_battery_awake(&state.hub, !current);
+            }
             state.hub.send_modify(|_| {});
         }
         "new_pairing" | "forget_paired" => {

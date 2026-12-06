@@ -21,6 +21,8 @@ All iOS UX enhancements live strictly in `ios/` (zero protocol changes; 100% com
 | `ios/Shared/Model.swift` & `ios/Shared/L10n.swift` | `DisplayInfo` physical coordinates (`x`, `y`, `sortedPhysically`) and ZH/EN localization strings. |
 | `ios/scripts/deploy-iphone.sh` | One-command build & install to a physical iPhone (works with free Personal Apple IDs, zero repo dirt). |
 | `ios/scripts/build-ipa.sh` | Official Release arm64 unsigned / signed `.ipa` packager. |
+| `crates/airhand-proto/src/session.rs` & `crates/airhand-link/` | Backwards-compatible high-tag (`#[n(100)]`) `HostMsg::BatteryAwake` / `ControllerMsg::BatteryAwake` protocol extension (silently skipped by upstream v10 peers). |
+| `client/src-tauri/src/host/power.rs`, `virtual_display/mac.rs`, `tray.rs` | macOS `★ Battery Lid-Awake (On the Go)`: toggles `SleepDisabled=1` (prefers passwordless `/usr/local/bin/macawake` if present, falls back to native macOS `pmset` via admin prompt), unlocks standby virtual display on battery (`ac.0 || power::battery_awake()`), enforces ≤20% unplugged auto-cutoff and clean shutdown restore. |
 
 ---
 

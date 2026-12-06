@@ -239,6 +239,22 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
             None::<&str>,
         )?)?;
     }
+    // ★ 电池合盖不休眠（带着走模式，macOS）：一眼可见的星标入口，支持纯电池合盖跑任务与远程不断线、不黑屏
+    if st.shows_host()
+        && let Some(on) = st.host.battery_awake
+    {
+        menu.append(&CheckMenuItem::with_id(
+            app,
+            "battery_awake",
+            tr!(
+                "★ 电池合盖不休眠（带着走）",
+                "★ Battery Lid-Awake (On the Go)"
+            ),
+            true,
+            on,
+            None::<&str>,
+        )?)?;
+    }
     // 远程控制时暂停隔空投送（macOS，见 crate::awdl）：本机被控制、控制别人都算，两种模式里都有
     #[cfg(target_os = "macos")]
     awdl_items(app, &menu)?;

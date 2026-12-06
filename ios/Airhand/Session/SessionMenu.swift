@@ -16,7 +16,7 @@ struct SessionMenuActions {
 }
 
 private enum MenuRoute: Hashable {
-    case shortcuts, quality, clipboard, displays, privacy, game
+    case shortcuts, quality, clipboard, displays, privacy, batteryAwake, game
 }
 
 /// 远程画面的菜单（横屏为右侧滑出抽屉，竖屏为底部半屏弹窗）：顶部是对方状态与多屏快切，下面是常用操作和子页面
@@ -70,6 +70,8 @@ struct SessionMenu: View {
                     DisplaysPage(session: session, close: actions.close)
                 case .privacy:
                     PrivacyPage(session: session, close: actions.close)
+                case .batteryAwake:
+                    BatteryAwakePage(session: session, close: actions.close)
                 case .game:
                     GamePage(app: app, session: session, edit: actions.editGame, close: actions.close)
                 }
@@ -175,6 +177,11 @@ struct SessionMenu: View {
                     session.mouseLock.toggle()
                 }
             }
+            if let b = session.batteryAwake, !session.viewOnly {
+                tile(b.on ? "star.circle.fill" : "star.circle", L.t("battery_awake_short"), on: b.on) {
+                    session.setBatteryAwake(!b.on)
+                }
+            }
             tile("arrow.down.right.and.arrow.up.left", L.t("menu_fit")) { actions.fit() }
             if let r = actions.rotate { tile("rotate.right", L.t("menu_rotate"), action: r) }
             if !session.viewOnly {
@@ -241,6 +248,14 @@ struct SessionMenu: View {
             if !session.viewOnly {
                 Divider().overlay(Theme.stroke).padding(.leading, isDrawer ? 42 : 50)
                 NavigationLink(value: MenuRoute.clipboard) { row("doc.on.clipboard", L.t("menu_clipboard")) }
+            }
+            // ★ 电池合盖不休眠（带着走模式，仅增强版 macOS 被控端显示）
+            if let b = session.batteryAwake, !session.viewOnly {
+                Divider().overlay(Theme.stroke).padding(.leading, isDrawer ? 42 : 50)
+                let pct = b.batteryPct.map { " · \($0)%" } ?? ""
+                NavigationLink(value: MenuRoute.batteryAwake) {
+                    row(b.on ? "star.fill" : "star", L.t("battery_awake_title"), value: L.t(b.on ? "on" : "off") + pct)
+                }
             }
             // 防窥模式：对方（Windows、Mac）说了它的状态才有；点开是开关和说明（开不了时写着为什么）
             if let p = session.privacyState, !session.viewOnly {
@@ -732,6 +747,74 @@ struct PrivacyPage: View {
         case .on: return L.t("privacy_on")
         case .failed: return L.t("privacy_failed", session.privacyDetail ?? "—")
         case .off: return L.t(mac ? "privacy_off_mac" : "privacy_off")
+        }
+    }
+}
+
+// ───────────────────────────── ★ 电池合盖不休眠（带着走模式） ─────────────────────────────
+
+struct BatteryAwakePage: View {
+    let session: RemoteSession
+    var close: (() -> Void)? = nil
+
+    var body: some View {
+        SubpageShell(title: L.t("battery_awake_title"), close: close) {
+            if let b = session.batteryAwake {
+                SubpageCard(footer: L.t("battery_awake_note")) {
+                    VStack(spacing: 0) {
+                        HStack(spacing: 8) {
+                            Image(systemName: b.onAc ? "bolt.fill" : "battery.75")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(b.onAc ? Theme.good : Theme.c3)
+                            Text(L.t(b.onAc ? "battery_awake_ac" : "battery_awake_batt"))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Theme.text)
+                            if let pct = b.batteryPct {
+                                Text("\(pct)%")
+                                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(pct <= 20 ? Theme.warn : Theme.c3)
+                            }
+                            Spacer()
+                            Text(b.on ? "SleepDisabled = 1" : "SleepDisabled = 0")
+                                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                .foregroundStyle(Theme.faint)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+
+                        subpageDivider
+
+                        Toggle(isOn: Binding(get: { session.batteryAwake?.on ?? false }, set: { session.setBatteryAwake($0) })) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(L.t("battery_awake_title"))
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Theme.text)
+                                Text(L.t("battery_awake_desc"))
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.sub)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                if let err = b.error, !err.isEmpty {
+                                    Text(err)
+                                        .font(.caption2)
+                                        .foregroundStyle(Theme.bad)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+                        .tint(Theme.c2)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 13)
+                    }
+                }
+            } else {
+                SubpageCard {
+                    Text(L.t("session_reconnecting"))
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.sub)
+                        .frame(maxWidth: .infinity)
+                        .padding(16)
+                }
+            }
         }
     }
 }

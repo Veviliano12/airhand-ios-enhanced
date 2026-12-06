@@ -713,9 +713,11 @@ fn run() {
         let external = online
             .iter()
             .any(|&id| Some(id) != ours && !CGDisplayIsBuiltin(id));
-        // 预备（见模块说明）：开着盖子的笔记本、接着电源、没接别的显示器
+        // 预备（见模块说明）：开着盖子的笔记本、接着电源（或开启了「电池合盖不休眠」）、没接别的显示器
         let standby = match builtin {
-            Some(b) if lid_state == Some(false) && ac.0 && !external => Some(b),
+            Some(b) if lid_state == Some(false) && (ac.0 || power::battery_awake()) && !external => {
+                Some(b)
+            }
             _ => None,
         };
         let fill = usable.is_empty();

@@ -60,6 +60,8 @@ final class RemoteSession {
     private(set) var privacyState: PrivacyState?
     /// 没能打开防窥的原因（英文技术信息，对方给的）
     private(set) var privacyDetail: String?
+    /// macOS 被控端的「★ 电池合盖不休眠（带着走模式）」状态；不支持的被控端为 nil
+    private(set) var batteryAwake: BatteryAwakeState?
     /// 远端光标（UIKit 的画面直接观察，不经过 SwiftUI）
     @ObservationIgnored var onCursor: ((CursorState) -> Void)?
     @ObservationIgnored var onPhase: ((Phase) -> Void)?
@@ -216,6 +218,7 @@ final class RemoteSession {
                 main {
                     self.privacyState = nil
                     self.privacyDetail = nil
+                    self.batteryAwake = nil
                 }
                 decoder.resetStream()
                 stopAudio()
@@ -293,6 +296,7 @@ final class RemoteSession {
             // 防窥模式：对方在 Hello 之后重新说（要不要开着已经在握手里告诉它了）
             self.privacyState = nil
             self.privacyDetail = nil
+            self.batteryAwake = nil
         }
         if audioOn && !background { startAudio(tell: !sentAudio) } else if sentAudio { command { Commands.audio($0, false) } }
         if background { applyBackground() }
@@ -468,6 +472,20 @@ final class RemoteSession {
                 self.privacyDetail = detail
                 // 没能打开（Windows 换虚拟显示器要几秒，用户可能已经关了菜单）：提示一下
                 if state == .failed, was != .failed { self.app?.show(L.t("privacy_failed", detail ?? "—")) }
+            }
+        case "batteryAwake":
+            let st = BatteryAwakeState(
+                on: e.bool("on"),
+                onAc: e.bool("onAc"),
+                batteryPct: e.int("batteryPct"),
+                error: e.str("error")
+            )
+            main {
+                let prevErr = self.batteryAwake?.error
+                self.batteryAwake = st
+                if let err = st.error, !err.isEmpty, err != prevErr {
+                    self.app?.show(L.t("battery_awake_failed", err))
+                }
             }
         default: break
         }
@@ -698,6 +716,17 @@ final class RemoteSession {
         command { Commands.privacy($0, on) }
         privacyDetail = nil
         privacyState = on ? .starting : .off
+    }
+
+    /// 远程切换 macOS 被控端的「★ 电池合盖不休眠（带着走模式）」
+    func setBatteryAwake(_ on: Bool) {
+        guard !viewOnly, var cur = batteryAwake, handle != 0, sid >= 0, !closed else { return }
+        cur.on = on
+        cur.error = nil
+        batteryAwake = cur
+        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+            self?.command { Commands.batteryAwake($0, on) }
+        }
     }
 
     // ── 其他 ──

@@ -229,6 +229,19 @@ pub enum HostMsg {
         #[n(1)]
         detail: Option<String>,
     },
+    /// macOS 电池合盖不休眠（带着走模式）状态：Hello 之后发一次，之后有变化再发；仅支持的被控端发送。
+    /// 使用高位编号 100，旧版本控制端按 framing 兼容规则自动跳过不断开
+    #[n(100)]
+    BatteryAwake {
+        #[n(0)]
+        on: bool,
+        #[n(1)]
+        on_ac: bool,
+        #[n(2)]
+        battery_pct: Option<u8>,
+        #[n(3)]
+        error: Option<String>,
+    },
 }
 
 open_enum! {
@@ -304,7 +317,8 @@ impl HostMsg {
             | HostMsg::Bye(_)
             | HostMsg::Direct(_)
             | HostMsg::Mic { .. }
-            | HostMsg::Privacy { .. } => SessionLane::Control,
+            | HostMsg::Privacy { .. }
+            | HostMsg::BatteryAwake { .. } => SessionLane::Control,
         }
     }
 }
@@ -679,6 +693,12 @@ pub enum ControllerMsg {
         #[n(0)]
         on: bool,
     },
+    /// 打开 / 关闭 macOS 被控端的「电池合盖不休眠（带着走模式）」。旧版被控端按高位编号自动跳过
+    #[n(100)]
+    BatteryAwake {
+        #[n(0)]
+        on: bool,
+    },
 }
 
 impl ControllerMsg {
@@ -695,7 +715,8 @@ impl ControllerMsg {
             | Self::Audio { .. }
             | Self::Direct(_)
             | Self::Mic { .. }
-            | Self::Privacy { .. } => SessionLane::Control,
+            | Self::Privacy { .. }
+            | Self::BatteryAwake { .. } => SessionLane::Control,
         }
     }
 }

@@ -49,6 +49,31 @@ use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "macos")]
 use std::time::Duration;
+use tokio::sync::watch;
+
+/// macOS 电池合盖不休眠（带着走模式）状态：同步给 Mac 菜单栏与所有已连接的控制端
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatteryAwakeState {
+    pub on: bool,
+    pub on_ac: bool,
+    pub battery_pct: Option<u8>,
+    pub error: Option<String>,
+}
+
+impl Default for BatteryAwakeState {
+    fn default() -> Self {
+        Self {
+            on: false,
+            on_ac: true,
+            battery_pct: None,
+            error: None,
+        }
+    }
+}
+
+/// 低于此电量（仅电池供电时）自动关闭「电池合盖不休眠」，防止放包里耗干电量
+#[cfg(target_os = "macos")]
+const BATTERY_LOW_CUTOFF: u8 = 20;
 
 /// 有会话期间保持亮屏、不睡眠。所有的都丢掉了才放开
 pub struct Awake(());
@@ -318,6 +343,7 @@ mod imp {
     pub fn host_started() {
         IDLE.lock().unwrap().hosts += 1;
         refresh();
+        battery_host_started();
     }
 
     pub fn host_stopped() {
@@ -325,6 +351,7 @@ mod imp {
             let mut st = IDLE.lock().unwrap();
             st.hosts = st.hosts.saturating_sub(1);
         }
+        battery_host_stopped();
         refresh();
     }
 
@@ -377,10 +404,206 @@ mod imp {
             }
             info!(on_battery = wanted, "the computer may sleep again");
         }
-        // 合上盖子之后连上来也要有画面：没有会话时也预备着虚拟显示器（接不接着电源它自己看）。
+        // 合上盖子之后连上来也要有画面：没有会话时也预备着虚拟显示器（插电或开启「电池合盖不休眠」都预备）。
         // 单元测试里不建（会真的在本机多出一块显示器、屏幕闪一下）
         #[cfg(not(test))]
-        crate::host::virtual_display::set_ready(wanted);
+        crate::host::virtual_display::set_ready(wanted || super::battery_awake());
+    }
+
+    // ───────────── 电池合盖不休眠（带着走模式：SleepDisabled=1） ─────────────
+
+    use std::path::Path;
+    use std::process::Command;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::LazyLock;
+    use tokio::sync::watch;
+
+    const MACAWAKE_BIN: &str = "/usr/local/bin/macawake";
+
+    static BATTERY_AWAKE_OWNED: AtomicBool = AtomicBool::new(false);
+    static BATTERY_WATCHING: AtomicBool = AtomicBool::new(false);
+    static BATTERY_TX: LazyLock<watch::Sender<super::BatteryAwakeState>> = LazyLock::new(|| {
+        let init = probe_battery_awake_state(None);
+        watch::channel(init).0
+    });
+
+    /// 读取系统 `pmset -g` 中的 `SleepDisabled` 是否为 1
+    pub fn sleep_disabled_system() -> bool {
+        let Ok(out) = Command::new("/usr/bin/pmset").arg("-g").output() else {
+            return false;
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        text.lines().any(|line| {
+            let mut parts = line.split_whitespace();
+            matches!((parts.next(), parts.next()), (Some("SleepDisabled"), Some("1")))
+        })
+    }
+
+    /// 读取当前电池百分比（台式机或无电池时返回 `None`）
+    pub fn battery_pct() -> Option<u8> {
+        let out = Command::new("/usr/bin/pmset").args(["-g", "batt"]).output().ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        for token in text.split(|c: char| !c.is_ascii_digit() && c != '%') {
+            if let Some(num) = token.strip_suffix('%')
+                && let Ok(v) = num.parse::<u8>()
+                && v <= 100
+            {
+                return Some(v);
+            }
+        }
+        None
+    }
+
+    fn probe_battery_awake_state(error: Option<String>) -> super::BatteryAwakeState {
+        super::BatteryAwakeState {
+            on: sleep_disabled_system(),
+            on_ac: on_ac(),
+            battery_pct: battery_pct(),
+            error,
+        }
+    }
+
+    pub fn battery_awake() -> bool {
+        BATTERY_TX.borrow().on
+    }
+
+    pub fn battery_awake_state() -> super::BatteryAwakeState {
+        BATTERY_TX.borrow().clone()
+    }
+
+    pub fn battery_awake_changes() -> watch::Receiver<super::BatteryAwakeState> {
+        BATTERY_TX.subscribe()
+    }
+
+    fn publish_battery_awake(st: super::BatteryAwakeState) {
+        let on = st.on;
+        BATTERY_TX.send_if_modified(|cur| {
+            if *cur == st {
+                false
+            } else {
+                *cur = st;
+                true
+            }
+        });
+        let _ = on;
+        refresh();
+    }
+
+    /// 执行系统层开关：
+    /// 1) 若本机已安装免密 `/usr/local/bin/macawake`（如已配好的 MacAwake），优先走免密静默通道，零弹窗；
+    /// 2) 否则优先尝试 `sudo -n /usr/bin/pmset -a disablesleep`，若需要授权则弹一次 macOS 原生管理员/触控 ID 授权框。
+    fn apply_sleep_disabled(on: bool) -> Result<(), String> {
+        let arg_macawake = if on { "on" } else { "off" };
+        let arg_pmset = if on { "1" } else { "0" };
+
+        if Path::new(MACAWAKE_BIN).is_file() {
+            if let Ok(out) = Command::new("/usr/bin/sudo")
+                .args(["-n", MACAWAKE_BIN, arg_macawake])
+                .output()
+                && out.status.success()
+            {
+                return Ok(());
+            }
+        }
+
+        if let Ok(out) = Command::new("/usr/bin/sudo")
+            .args(["-n", "/usr/bin/pmset", "-a", "disablesleep", arg_pmset])
+            .output()
+            && out.status.success()
+        {
+            return Ok(());
+        }
+
+        let script = format!(
+            "do shell script \"/usr/bin/pmset -a disablesleep {arg_pmset}\" with administrator privileges"
+        );
+        let out = Command::new("/usr/bin/osascript")
+            .args(["-e", &script])
+            .output()
+            .map_err(|e| format!("failed to run osascript: {e}"))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            Err(if stderr.is_empty() {
+                "authorization cancelled or failed".into()
+            } else {
+                stderr
+            })
+        }
+    }
+
+    pub fn set_battery_awake(on: bool) -> super::BatteryAwakeState {
+        let res = apply_sleep_disabled(on);
+        let err = res.as_ref().err().cloned();
+        if res.is_ok() {
+            BATTERY_AWAKE_OWNED.store(on, Ordering::Relaxed);
+            info!(on, "battery lid-awake (SleepDisabled) changed");
+        } else if let Some(ref e) = err {
+            warn!(on, error = %e, "failed to toggle battery lid-awake");
+        }
+        let st = probe_battery_awake_state(err);
+        publish_battery_awake(st.clone());
+        if st.on {
+            ensure_battery_watch();
+        }
+        st
+    }
+
+    /// 被控端启动时刷新一次真实状态，并在开启状态下启动低电量保护守护
+    pub fn battery_host_started() {
+        let st = probe_battery_awake_state(None);
+        publish_battery_awake(st.clone());
+        ensure_battery_watch();
+    }
+
+    /// 被控端退出时：若本次是由 Airhand 主动开启的电池合盖不休眠，自动关闭恢复省电，防遗忘放包发热
+    pub fn battery_host_stopped() {
+        if BATTERY_AWAKE_OWNED.swap(false, Ordering::Relaxed) {
+            info!("restoring normal sleep on host stop");
+            let _ = apply_sleep_disabled(false);
+            let st = probe_battery_awake_state(None);
+            publish_battery_awake(st);
+        }
+    }
+
+    fn ensure_battery_watch() {
+        if BATTERY_WATCHING
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("airhand-battery-awake".into())
+            .spawn(|| {
+                loop {
+                    std::thread::sleep(Duration::from_secs(30));
+                    let st = probe_battery_awake_state(None);
+                    // 低电量安全保护：未插电且电量 <= 20% 时自动关闭合盖不休眠，防止耗干电池
+                    if st.on
+                        && !st.on_ac
+                        && st.battery_pct.is_some_and(|p| p <= super::BATTERY_LOW_CUTOFF)
+                    {
+                        warn!(
+                            pct = st.battery_pct,
+                            "battery low (<= 20%): automatically disabling battery lid-awake"
+                        );
+                        BATTERY_AWAKE_OWNED.store(false, Ordering::Relaxed);
+                        let _ = apply_sleep_disabled(false);
+                        let after = probe_battery_awake_state(Some(
+                            "Battery <= 20%: auto-disabled to protect battery".into(),
+                        ));
+                        publish_battery_awake(after);
+                    } else {
+                        publish_battery_awake(st);
+                    }
+                    if IDLE.lock().unwrap().hosts == 0 && !battery_awake() {
+                        BATTERY_WATCHING.store(false, Ordering::Release);
+                        return;
+                    }
+                }
+            });
     }
 
     #[cfg(test)]
@@ -446,6 +669,57 @@ pub fn set_prevent_sleep(on: bool) {
     PREVENT_SLEEP.store(on, Ordering::Relaxed);
     #[cfg(target_os = "macos")]
     imp::refresh();
+}
+
+/// 开着"电池合盖不休眠（带着走模式）"没有（仅 macOS 有效）
+pub fn battery_awake() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        imp::battery_awake()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+/// 当前"电池合盖不休眠"状态与电量（仅 macOS 有值）
+pub fn battery_awake_state() -> Option<BatteryAwakeState> {
+    #[cfg(target_os = "macos")]
+    {
+        Some(imp::battery_awake_state())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// 订阅"电池合盖不休眠"状态变化（macOS 用真实通道；其他平台永不变）
+pub fn battery_awake_changes() -> watch::Receiver<BatteryAwakeState> {
+    #[cfg(target_os = "macos")]
+    {
+        imp::battery_awake_changes()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        static DUMMY: LazyLock<watch::Sender<BatteryAwakeState>> =
+            LazyLock::new(|| watch::channel(BatteryAwakeState::default()).0);
+        DUMMY.subscribe()
+    }
+}
+
+/// 切换"电池合盖不休眠（带着走模式）"（阻塞系统命令，须在后台线程调用）
+pub fn set_battery_awake(on: bool) -> BatteryAwakeState {
+    #[cfg(target_os = "macos")]
+    {
+        imp::set_battery_awake(on)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = on;
+        BatteryAwakeState::default()
+    }
 }
 
 /// 被控端开始运行（见 [`Hosting`]）

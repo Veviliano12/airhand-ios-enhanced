@@ -91,6 +91,9 @@ pub struct HostStatus {
     /// 被控端还没启动，菜单里不显示这一项
     #[serde(default)]
     pub prevent_sleep: Option<bool>,
+    /// ★ 电池合盖不休眠（带着走模式，macOS，菜单栏 & iOS 侧边栏同步切换，见 `host::power`）
+    #[serde(default)]
+    pub battery_awake: Option<bool>,
 }
 
 impl Default for HostStatus {
@@ -104,6 +107,7 @@ impl Default for HostStatus {
             paired: 0,
             lock_on_end: None,
             prevent_sleep: None,
+            battery_awake: None,
         }
     }
 }

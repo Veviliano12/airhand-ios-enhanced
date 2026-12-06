@@ -233,8 +233,10 @@ struct Desktop {
     /// 防窥模式的状态变了、改过显示设置
     privacy_changes: watch::Receiver<Privacy>,
     display_changes: watch::Receiver<u64>,
+    battery_awake_changes: watch::Receiver<super::power::BatteryAwakeState>,
     /// 告诉过控制端的防窥状态（一样的不再发）
     privacy_sent: Option<Privacy>,
+    battery_awake_sent: Option<super::power::BatteryAwakeState>,
     /// 控制端在握手里要了防窥模式：确认了握手才打开（重放的握手消息不能让本机黑屏）
     privacy_at_start: bool,
     /// 会话期间不熄屏、不睡眠
@@ -301,6 +303,8 @@ enum Tick {
     MicCheck,
     /// 防窥模式的状态变了
     Privacy,
+    /// macOS 电池合盖不休眠（带着走模式）的状态或电量变了
+    BatteryAwake,
     /// 该看看是不是走 Wi-Fi、AWDL 开着了（macOS）
     Awdl,
 }
@@ -338,8 +342,10 @@ impl Desktop {
             },
             privacy_changes: screens.privacy_changes(),
             display_changes: screens.display_changes(),
+            battery_awake_changes: super::power::battery_awake_changes(),
             screens,
             privacy_sent: None,
+            battery_awake_sent: None,
             privacy_at_start: false,
             _awake: None,
             #[cfg(target_os = "macos")]
@@ -368,6 +374,24 @@ impl Desktop {
             detail: p.detail.clone(),
         })?;
         self.privacy_sent = Some(p);
+        Ok(())
+    }
+
+    /// 告诉控制端 macOS 电池合盖不休眠（带着走模式）状态与电量（仅 macOS 发送）
+    fn send_battery_awake(&mut self) -> Result<()> {
+        let Some(st) = super::power::battery_awake_state() else {
+            return Ok(());
+        };
+        if self.battery_awake_sent.as_ref() == Some(&st) {
+            return Ok(());
+        }
+        self.out.send(&HostMsg::BatteryAwake {
+            on: st.on,
+            on_ac: st.on_ac,
+            battery_pct: st.battery_pct,
+            error: st.error.clone(),
+        })?;
+        self.battery_awake_sent = Some(st);
         Ok(())
     }
 
@@ -607,6 +631,7 @@ impl Platform for Desktop {
         let status = mic::probe(self.session_id).await;
         self.send_mic(status)?;
         self.send_privacy()?;
+        self.send_battery_awake()?;
         Ok(())
     }
 
@@ -675,6 +700,12 @@ impl Platform for Desktop {
                 self.presence.confirmed(self.session_id);
                 self.screens.set_privacy(on);
             }
+            Request::BatteryAwake(on) => {
+                self.presence.confirmed(self.session_id);
+                let _ = tokio::task::spawn_blocking(move || super::power::set_battery_awake(on))
+                    .await;
+                self.send_battery_awake()?;
+            }
             Request::Mic(enabled) => {
                 self.mic.wanted = enabled;
                 if enabled && self.mic.lease.is_none() {
@@ -702,6 +733,7 @@ impl Platform for Desktop {
             _ = self.mic.owner.changed(), if self.mic.waiting() => Tick::MicCheck,
             _ = self.mic.tick.tick(), if self.mic.missing() => Tick::MicCheck,
             _ = self.privacy_changes.changed() => Tick::Privacy,
+            _ = self.battery_awake_changes.changed() => Tick::BatteryAwake,
             // 虚拟显示器改了显示设置：马上重新列出显示器，不等定时检查
             _ = self.display_changes.changed() => Tick::Displays,
             () = awdl_due(&mut self.awdl_tick) => Tick::Awdl,
@@ -773,6 +805,7 @@ impl Platform for Desktop {
             }
             Tick::Mic(status) => self.send_mic(status)?,
             Tick::Privacy => self.send_privacy()?,
+            Tick::BatteryAwake => self.send_battery_awake()?,
             // 插上 / 拔掉网线、暂停 / 恢复了 AWDL：提示控制端，或者撤下提示
             Tick::Awdl => {
                 let active = tokio::task::spawn_blocking(super::awdl_hint)

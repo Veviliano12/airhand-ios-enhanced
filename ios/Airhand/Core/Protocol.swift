@@ -89,6 +89,8 @@ enum Commands {
     static func mic(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("mic", sid); c["enabled"] = on; return c }
     /// 打开 / 关闭对方的防窥模式（对方说过它的状态之后才有用，见 `RemoteSession.setPrivacy`）
     static func privacy(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("privacy", sid); c["on"] = on; return c }
+    /// 打开 / 关闭 macOS 被控端的「★ 电池合盖不休眠（带着走模式）」
+    static func batteryAwake(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("batteryAwake", sid); c["on"] = on; return c }
     static func clipboard(_ sid: UInt32, _ text: String) -> JSON { var c = cmd("clipboard", sid); c["text"] = text; return c }
     static func disconnect(_ sid: UInt32) -> JSON { cmd("disconnect", sid) }
 }

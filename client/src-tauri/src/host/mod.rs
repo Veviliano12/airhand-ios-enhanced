@@ -135,6 +135,12 @@ pub(crate) fn set_prevent_sleep(hub: &StatusHub, on: bool) {
     hub.send_modify(|s| s.host.prevent_sleep = Some(on));
 }
 
+/// 切换"★ 电池合盖不休眠（带着走模式）"（macOS，菜单栏或手机远程均可触发；会调系统命令，须在后台线程调用）
+pub(crate) fn set_battery_awake(hub: &StatusHub, on: bool) {
+    let st = power::set_battery_awake(on);
+    hub.send_modify(|s| s.host.battery_awake = Some(st.on));
+}
+
 /// 采集失败是不是因为缺少系统权限（这种情况由会话用 `Notice::MissingPermissions` 单独说明）。
 pub(crate) fn missing_permission(e: &anyhow::Error) -> bool {
     #[cfg(target_os = "macos")]
@@ -188,15 +194,36 @@ impl HostService {
     pub fn start(hub: StatusHub, code: HostCode) -> Self {
         clock::init();
         let lock_on_end = Some(ending::lock_on_end());
-        // 不自动睡眠只有 macOS 有（菜单里只在知道现在的设置时显示）
+        // 不自动睡眠与电池合盖不休眠只有 macOS 有（菜单里只在知道现在的设置时显示）
         let prevent_sleep = cfg!(target_os = "macos").then(power::prevent_sleep);
+        let battery_awake = cfg!(target_os = "macos").then(power::battery_awake);
         hub.send_if_modified(|s| {
-            let changed =
-                s.host.lock_on_end != lock_on_end || s.host.prevent_sleep != prevent_sleep;
+            let changed = s.host.lock_on_end != lock_on_end
+                || s.host.prevent_sleep != prevent_sleep
+                || s.host.battery_awake != battery_awake;
             s.host.lock_on_end = lock_on_end;
             s.host.prevent_sleep = prevent_sleep;
+            s.host.battery_awake = battery_awake;
             changed
         });
+        #[cfg(target_os = "macos")]
+        {
+            let hub_watch = hub.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut rx = power::battery_awake_changes();
+                while rx.changed().await.is_ok() {
+                    let on = rx.borrow().on;
+                    hub_watch.send_if_modified(|s| {
+                        if s.host.battery_awake == Some(on) {
+                            false
+                        } else {
+                            s.host.battery_awake = Some(on);
+                            true
+                        }
+                    });
+                }
+            });
+        }
         let gate = DesktopGate::load(hub.clone());
         let (cmd, rx) = mpsc::unbounded_channel();
         let task = tauri::async_runtime::spawn(run(hub, gate.clone(), code, rx));

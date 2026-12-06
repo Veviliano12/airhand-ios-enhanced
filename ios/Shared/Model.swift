@@ -182,6 +182,14 @@ enum PrivacyState: String, CaseIterable {
     var usable: Bool { self != .unavailable && self != .notAllowed }
 }
 
+/// macOS 被控端的「★ 电池合盖不休眠（带着走模式）」状态与实时供电信息
+struct BatteryAwakeState: Equatable {
+    var on: Bool
+    var onAc: Bool
+    var batteryPct: Int?
+    var error: String?
+}
+
 struct HostHello {
     var hostname: String
     var os: String

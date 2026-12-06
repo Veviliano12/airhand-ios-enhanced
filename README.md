@@ -15,10 +15,13 @@ The same program is both the **host** (the device being controlled) and the **co
 > [!NOTE]
 > **Work in progress (0.4.1).** Build the relay, clients and web service from the same v10 revision; earlier builds cannot be mixed. Video uses one QUIC stream per frame. [Protocol versions](docs/development.md#protocol-versions)
 
-## ✨ iOS UX Enhanced Edition (Fork of [sqlpxc/airhand](https://github.com/sqlpxc/airhand))
+## ✨ iOS + macOS UX Enhanced Edition (Fork of [sqlpxc/airhand](https://github.com/sqlpxc/airhand))
 
-100% protocol-compatible with upstream Airhand v10 hosts and relays, with major ergonomic and visual upgrades for **iPhone / iPad** remote control:
+100% protocol-compatible with upstream Airhand v10 hosts and relays (extensions use high CBOR tags silently skipped by legacy peers), adding major ergonomic upgrades for **iPhone / iPad** remote control and **macOS on-the-go clamshell usage**:
 
+- **★ Battery Lid-Awake (On the Go · Mac + iOS Synced)**:
+  - Menu bar **「★ Battery Lid-Awake (On the Go)」** toggle on macOS, mirrored inside the iPhone floating drawer with live Mac battery % and AC/battery status.
+  - Enables `SleepDisabled=1` (via passwordless `/usr/local/bin/macawake` if installed, or native macOS admin/Touch ID `pmset`) AND pre-stages Airhand's mirrored virtual display even on battery — so closing the lid while walking around keeps tasks running with a live, non-black remote screen. Auto-disables at ≤ 20% unplugged battery or on app exit.
 - **macOS Spaces–style Multi-Display Switching**: 1:1 interactive two-finger horizontal swipe with live cached desktop snapshots, mid-gesture cancel-and-snap-back, and flicker-free keyframe handoff — paired with an unobtrusive **20pt persistent top nano pill** with critically-damped spring transitions.
 - **Floating Landscape Obsidian Drawer**: Replaces the obstructive fullscreen landscape sheet with a sleek right-side floating glass drawer (Dynamic Island–aware, mathematically centered cards across all subpages) while keeping the remote desktop visible on the left.
 - **Refined Remote Keyboard UX**: Full-size non-shrinking remote canvas when the keyboard opens, high-contrast 44pt single-row keycap dock (repeatable arrows/backspace/delete, one-tap combos, single-row compose bar), **I-Beam–aware 3-finger open**, and **tap-blank-area to dismiss**.
