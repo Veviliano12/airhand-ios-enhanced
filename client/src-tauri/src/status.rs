@@ -94,6 +94,9 @@ pub struct HostStatus {
     /// ★ 电池合盖不休眠（带着走模式，macOS，菜单栏 & iOS 侧边栏同步切换，见 `host::power`）
     #[serde(default)]
     pub battery_awake: Option<bool>,
+    /// ★ 电池合盖不休眠已开启时长（如 `<1m` / `12m`，用于在 Mac 顶部菜单栏直观显示 `⚡ <1m`）
+    #[serde(default)]
+    pub battery_awake_elapsed: Option<String>,
 }
 
 impl Default for HostStatus {
@@ -108,6 +111,7 @@ impl Default for HostStatus {
             lock_on_end: None,
             prevent_sleep: None,
             battery_awake: None,
+            battery_awake_elapsed: None,
         }
     }
 }

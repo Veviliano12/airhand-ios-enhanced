@@ -239,17 +239,26 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
             None::<&str>,
         )?)?;
     }
-    // ★ 电池合盖不休眠（带着走模式，macOS）：一眼可见的星标入口，支持纯电池合盖跑任务与远程不断线、不黑屏
+    // ★ 电池合盖不休眠（带着走模式，macOS）：一眼可见的星标入口，开启时顶部菜单栏同步直观显示 ⚡ <1m
     if st.shows_host()
         && let Some(on) = st.host.battery_awake
     {
-        menu.append(&CheckMenuItem::with_id(
-            app,
-            "battery_awake",
+        let label = if on {
+            let dur = st.host.battery_awake_elapsed.as_deref().unwrap_or("<1m");
+            tr!(
+                "★ 电池合盖不休眠（已开启 · ⚡ {dur}）",
+                "★ Battery Lid-Awake (On · ⚡ {dur})"
+            )
+        } else {
             tr!(
                 "★ 电池合盖不休眠（带着走）",
                 "★ Battery Lid-Awake (On the Go)"
-            ),
+            )
+        };
+        menu.append(&CheckMenuItem::with_id(
+            app,
+            "battery_awake",
+            label,
             true,
             on,
             None::<&str>,
@@ -815,6 +824,17 @@ pub fn refresh(app: &AppHandle, st: &AppStatus) {
     } else {
         icon_offline()
     }));
+    // macOS 顶部菜单栏直观显示 ⚡ <1m（与 MacAwake 一致，不点开菜单也能一眼确认是否处于合盖不休眠状态）
+    #[cfg(target_os = "macos")]
+    {
+        let bar_title = if st.shows_host() && st.host.battery_awake == Some(true) {
+            let dur = st.host.battery_awake_elapsed.as_deref().unwrap_or("<1m");
+            format!(" ⚡ {dur}")
+        } else {
+            String::new()
+        };
+        let _ = tray.set_title(Some(bar_title));
+    }
     let code_line = |code: u32| {
         let code = airhand_proto::format_code(code);
         tr!("控制码 {code}", "Control code {code}")

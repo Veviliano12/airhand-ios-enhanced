@@ -138,7 +138,10 @@ pub(crate) fn set_prevent_sleep(hub: &StatusHub, on: bool) {
 /// 切换"★ 电池合盖不休眠（带着走模式）"（macOS，菜单栏或手机远程均可触发；会调系统命令，须在后台线程调用）
 pub(crate) fn set_battery_awake(hub: &StatusHub, on: bool) {
     let st = power::set_battery_awake(on);
-    hub.send_modify(|s| s.host.battery_awake = Some(st.on));
+    hub.send_modify(|s| {
+        s.host.battery_awake = Some(st.on);
+        s.host.battery_awake_elapsed = st.elapsed.clone();
+    });
 }
 
 /// 采集失败是不是因为缺少系统权限（这种情况由会话用 `Notice::MissingPermissions` 单独说明）。
@@ -196,14 +199,18 @@ impl HostService {
         let lock_on_end = Some(ending::lock_on_end());
         // 不自动睡眠与电池合盖不休眠只有 macOS 有（菜单里只在知道现在的设置时显示）
         let prevent_sleep = cfg!(target_os = "macos").then(power::prevent_sleep);
-        let battery_awake = cfg!(target_os = "macos").then(power::battery_awake);
+        let ba_init = power::battery_awake_state();
+        let battery_awake = ba_init.as_ref().map(|s| s.on);
+        let battery_awake_elapsed = ba_init.and_then(|s| s.elapsed);
         hub.send_if_modified(|s| {
             let changed = s.host.lock_on_end != lock_on_end
                 || s.host.prevent_sleep != prevent_sleep
-                || s.host.battery_awake != battery_awake;
+                || s.host.battery_awake != battery_awake
+                || s.host.battery_awake_elapsed != battery_awake_elapsed;
             s.host.lock_on_end = lock_on_end;
             s.host.prevent_sleep = prevent_sleep;
             s.host.battery_awake = battery_awake;
+            s.host.battery_awake_elapsed = battery_awake_elapsed;
             changed
         });
         #[cfg(target_os = "macos")]
@@ -212,12 +219,18 @@ impl HostService {
             tauri::async_runtime::spawn(async move {
                 let mut rx = power::battery_awake_changes();
                 while rx.changed().await.is_ok() {
-                    let on = rx.borrow().on;
+                    let (on, elapsed) = {
+                        let st = rx.borrow();
+                        (st.on, st.elapsed.clone())
+                    };
                     hub_watch.send_if_modified(|s| {
-                        if s.host.battery_awake == Some(on) {
+                        if s.host.battery_awake == Some(on)
+                            && s.host.battery_awake_elapsed == elapsed
+                        {
                             false
                         } else {
                             s.host.battery_awake = Some(on);
+                            s.host.battery_awake_elapsed = elapsed;
                             true
                         }
                     });

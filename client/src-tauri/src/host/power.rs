@@ -57,6 +57,7 @@ pub struct BatteryAwakeState {
     pub on: bool,
     pub on_ac: bool,
     pub battery_pct: Option<u8>,
+    pub elapsed: Option<String>,
     pub error: Option<String>,
 }
 
@@ -66,6 +67,7 @@ impl Default for BatteryAwakeState {
             on: false,
             on_ac: true,
             battery_pct: None,
+            elapsed: None,
             error: None,
         }
     }
@@ -414,18 +416,55 @@ mod imp {
 
     use std::path::Path;
     use std::process::Command;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::LazyLock;
+    use std::time::{SystemTime, UNIX_EPOCH};
     use tokio::sync::watch;
 
     const MACAWAKE_BIN: &str = "/usr/local/bin/macawake";
 
     static BATTERY_AWAKE_OWNED: AtomicBool = AtomicBool::new(false);
     static BATTERY_WATCHING: AtomicBool = AtomicBool::new(false);
+    static BATTERY_STARTED_AT: AtomicU64 = AtomicU64::new(0);
     static BATTERY_TX: LazyLock<watch::Sender<super::BatteryAwakeState>> = LazyLock::new(|| {
         let init = probe_battery_awake_state(None);
         watch::channel(init).0
     });
+
+    fn now_epoch_secs() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    }
+
+    fn read_macawake_epoch() -> Option<u64> {
+        let txt = std::fs::read_to_string("/var/db/macawake/state").ok()?;
+        let mut parts = txt.split_whitespace();
+        if parts.next() == Some("on") {
+            parts.next().and_then(|s| s.parse::<u64>().ok()).filter(|&v| v > 0)
+        } else {
+            None
+        }
+    }
+
+    fn format_elapsed(started_epoch: u64) -> String {
+        let now = now_epoch_secs();
+        let secs = now.saturating_sub(started_epoch);
+        if secs < 60 {
+            "<1m".into()
+        } else if secs < 3600 {
+            format!("{}m", secs / 60)
+        } else {
+            let h = secs / 3600;
+            let m = (secs % 3600) / 60;
+            if m == 0 {
+                format!("{h}h")
+            } else {
+                format!("{h}h{m}m")
+            }
+        }
+    }
 
     /// 读取系统 `pmset -g` 中的 `SleepDisabled` 是否为 1
     pub fn sleep_disabled_system() -> bool {
@@ -455,10 +494,23 @@ mod imp {
     }
 
     fn probe_battery_awake_state(error: Option<String>) -> super::BatteryAwakeState {
+        let on = sleep_disabled_system();
+        let elapsed = if on {
+            let mut started = BATTERY_STARTED_AT.load(Ordering::Relaxed);
+            if started == 0 {
+                started = read_macawake_epoch().unwrap_or_else(now_epoch_secs);
+                BATTERY_STARTED_AT.store(started, Ordering::Relaxed);
+            }
+            Some(format_elapsed(started))
+        } else {
+            BATTERY_STARTED_AT.store(0, Ordering::Relaxed);
+            None
+        };
         super::BatteryAwakeState {
-            on: sleep_disabled_system(),
+            on,
             on_ac: on_ac(),
             battery_pct: battery_pct(),
+            elapsed,
             error,
         }
     }
@@ -538,6 +590,7 @@ mod imp {
         let err = res.as_ref().err().cloned();
         if res.is_ok() {
             BATTERY_AWAKE_OWNED.store(on, Ordering::Relaxed);
+            BATTERY_STARTED_AT.store(if on { now_epoch_secs() } else { 0 }, Ordering::Relaxed);
             info!(on, "battery lid-awake (SleepDisabled) changed");
         } else if let Some(ref e) = err {
             warn!(on, error = %e, "failed to toggle battery lid-awake");
