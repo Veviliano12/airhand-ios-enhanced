@@ -15,6 +15,26 @@ Airhand 是一个**高性能、低延迟**的远程桌面：画面用 GPU 硬件
 > [!NOTE]
 > **开发中（0.4.1）。** 中转服务器、客户端和网页服务须从同一版 v10 源码构建，不能混用早期构建。视频每帧独占一条 QUIC 流。[协议版本](docs/development.zh-CN.md#协议版本)
 
+## ✨ iOS 交互体验增强版（基于 [sqlpxc/airhand](https://github.com/sqlpxc/airhand) 二次优化）
+
+在完全保持上游 QUIC / 硬件编解码 / 端到端加密协议兼容的基础上，针对 **iPhone / iPad 远程操控体验** 做了深度重构：
+
+- **类 macOS 桌面级多屏切屏**：双指左右滑 1:1 跟手预览真实桌面快照、支持中途反悔无缝弹回、零闪烁首帧交接；搭配顶部 **20pt 超微缩常驻多屏胶囊**，点按同样临界阻尼丝滑切换。
+- **横屏浮空曜石侧边栏**：告别原来难用的横屏全屏遮挡弹窗，改为右侧浮空四边圆角抽屉（自动避让灵动岛、全部主/二级卡片严格居中对称），左侧实时保留远程桌面视野。
+- **极致远程键盘体验**：呼出键盘画面**绝不缩小**（仅光标被挡时温柔微移），高对比单行 44pt 曜石键帽停靠栏（连发方向键/退格、`⌘C/V/Z/A`、单行文字输入条），支持 **I-Beam 智能三指呼出** 与 **点空白处自动收起**。
+- **零踩坑一键装真机**：内置 [deploy-iphone.sh](ios/scripts/deploy-iphone.sh)，支持**免费个人 Apple ID** 一条命令装到自己 iPhone；没有 Mac 也可在 [GitHub Releases](https://github.com/Veviliano12/airhand-ios-enhanced/releases) 直接下载通用未签名 `.ipa` 自签安装。完整手势与避坑指南见 [**iOS 体验增强版零踩坑上手指南**](docs/ios-ux-guide.zh-CN.md)，AI 编程助手可直接阅读 [AGENTS.md](AGENTS.md)。
+
+> 🎬 **三大核心交互体验演示**
+
+#### 1. 远程键盘输入与点空白自动收起
+<p align="center"><img src="assets/demos/keyboard-ux.gif" width="760" alt="远程键盘输入体验"></p>
+
+#### 2. 多屏丝滑切屏（双指跟手 + 中途反悔弹回 + 顶部纳米胶囊）
+<p align="center"><img src="assets/demos/multi-display.gif" width="760" alt="多屏丝滑切屏体验"></p>
+
+#### 3. 横屏浮空曜石侧边栏（告别难用的全屏遮挡，卡片 100% 居中对称）
+<p align="center"><img src="assets/demos/landscape-drawer.gif" width="760" alt="横屏浮空侧边栏体验"></p>
+
 ## 性能
 
 从采集到显示，每一环都为低延迟设计：
@@ -87,8 +107,8 @@ flowchart LR
 ### 1. 部署中转服务器
 
 ```bash
-git clone https://github.com/sqlpxc/airhand.git
-cd airhand
+git clone https://github.com/Veviliano12/airhand-ios-enhanced.git
+cd airhand-ios-enhanced
 docker compose up -d
 docker compose logs airhand | grep fingerprint   # 记下证书的 SHA-256 指纹
 ```

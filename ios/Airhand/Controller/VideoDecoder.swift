@@ -62,6 +62,12 @@ final class VideoDecoder {
     private var decodeAvgNs: Int64 = 0
     private var feedScheduled = false
     private var failures = 0
+    private let snapshotLock = NSLock()
+    private var lastPixelBuffer: CVPixelBuffer?
+    private var awaitingNewDisplay = false
+    private var awaitingMinTimeNs: Int64 = 0
+    private var awaitingOldSize: (Int, Int)?
+    private var onNewDisplayFrame: (() -> Void)?
     /// 解出来的帧数（界面据此知道画面来了）
     private(set) var framesShown = 0
     var onFirstFrame: (() -> Void)?
@@ -104,6 +110,37 @@ final class VideoDecoder {
             self.pendingBytes = 0
             self.releaseSession()
             self.needKey = true
+            self.snapshotLock.lock()
+            self.lastPixelBuffer = nil
+            self.snapshotLock.unlock()
+        }
+    }
+
+    /// 抓取当前最新一帧硬件解码画面用于多屏滑动过渡缓存（VideoToolbox 直出 CGImage，绝不黑屏）
+    func snapshotImage() -> CGImage? {
+        snapshotLock.lock()
+        let pb = lastPixelBuffer
+        snapshotLock.unlock()
+        guard let pb else { return nil }
+        var cg: CGImage?
+        guard VTCreateCGImageFromCVPixelBuffer(pb, options: nil, imageOut: &cg) == noErr else { return nil }
+        return cg
+    }
+
+    /// 切屏前注册：等新显示器的首个关键帧解码上屏后回调，过滤旧屏在途残留帧，避免旧画面闪现
+    func expectNewDisplayFrame(_ onReady: @escaping () -> Void) {
+        queue.async {
+            self.awaitingNewDisplay = true
+            self.awaitingMinTimeNs = Clock.nowNs + 35_000_000
+            self.awaitingOldSize = self.config.map { ($0.w, $0.h) }
+            self.onNewDisplayFrame = onReady
+        }
+    }
+
+    func cancelExpectedDisplayFrame() {
+        queue.async {
+            self.awaitingNewDisplay = false
+            self.onNewDisplayFrame = nil
         }
     }
 
@@ -123,6 +160,11 @@ final class VideoDecoder {
             self.released = true
             self.dropPending()
             self.releaseSession()
+            self.awaitingNewDisplay = false
+            self.onNewDisplayFrame = nil
+            self.snapshotLock.lock()
+            self.lastPixelBuffer = nil
+            self.snapshotLock.unlock()
         }
     }
 
@@ -299,7 +341,7 @@ final class VideoDecoder {
             guard let image, !info.contains(.frameDropped) else { return }
             let elapsed = min(max(Clock.nowNs - start, 0), 500_000_000)
             self.decodeAvgNs = self.decodeAvgNs == 0 ? elapsed : self.decodeAvgNs + (elapsed - self.decodeAvgNs) / 10
-            self.show(image, pts: p.ptsUs)
+            self.show(image, pts: p.ptsUs, isKey: p.key)
         }
         if st != noErr {
             fail("decode \(st)")
@@ -318,8 +360,11 @@ final class VideoDecoder {
     }
 
     /// 解出来的画面交给显示层（立即显示；音画同步时最多再等 50 ms）
-    private func show(_ image: CVImageBuffer, pts: Int64) {
+    private func show(_ image: CVImageBuffer, pts: Int64, isKey: Bool) {
         guard let layer else { return }
+        snapshotLock.lock()
+        lastPixelBuffer = image
+        snapshotLock.unlock()
         if imageFormat == nil || !CMVideoFormatDescriptionMatchesImageBuffer(imageFormat!, imageBuffer: image) {
             var f: CMVideoFormatDescription?
             CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: image, formatDescriptionOut: &f)
@@ -339,6 +384,17 @@ final class VideoDecoder {
             r.enqueue(sb)
             self.framesShown += 1
             if self.framesShown == 1 { self.onFirstFrame?() }
+            if self.awaitingNewDisplay && isKey {
+                let w = CVPixelBufferGetWidth(image)
+                let h = CVPixelBufferGetHeight(image)
+                let sizeChanged = self.awaitingOldSize.map { $0.0 != w || $0.1 != h } ?? false
+                if sizeChanged || Clock.nowNs >= self.awaitingMinTimeNs {
+                    self.awaitingNewDisplay = false
+                    let cb = self.onNewDisplayFrame
+                    self.onNewDisplayFrame = nil
+                    DispatchQueue.main.async { cb?() }
+                }
+            }
         }
         if sync.enabled {
             let now = Clock.nowNs

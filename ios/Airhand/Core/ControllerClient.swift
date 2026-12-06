@@ -134,6 +134,10 @@ final class ControllerClient {
     }
 
     private func setState(_ s: ServerState, error: String?) {
+        #if DEBUG
+        print("[Airhand] server state: \(s), error: \(error ?? "nil")")
+        fflush(stdout)
+        #endif
         lock.lock()
         _state = s
         let handlers = Array(serverHandlers.values)

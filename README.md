@@ -15,6 +15,26 @@ The same program is both the **host** (the device being controlled) and the **co
 > [!NOTE]
 > **Work in progress (0.4.1).** Build the relay, clients and web service from the same v10 revision; earlier builds cannot be mixed. Video uses one QUIC stream per frame. [Protocol versions](docs/development.md#protocol-versions)
 
+## ✨ iOS UX Enhanced Edition (Fork of [sqlpxc/airhand](https://github.com/sqlpxc/airhand))
+
+100% protocol-compatible with upstream Airhand v10 hosts and relays, with major ergonomic and visual upgrades for **iPhone / iPad** remote control:
+
+- **macOS Spaces–style Multi-Display Switching**: 1:1 interactive two-finger horizontal swipe with live cached desktop snapshots, mid-gesture cancel-and-snap-back, and flicker-free keyframe handoff — paired with an unobtrusive **20pt persistent top nano pill** with critically-damped spring transitions.
+- **Floating Landscape Obsidian Drawer**: Replaces the obstructive fullscreen landscape sheet with a sleek right-side floating glass drawer (Dynamic Island–aware, mathematically centered cards across all subpages) while keeping the remote desktop visible on the left.
+- **Refined Remote Keyboard UX**: Full-size non-shrinking remote canvas when the keyboard opens, high-contrast 44pt single-row keycap dock (repeatable arrows/backspace/delete, one-tap combos, single-row compose bar), **I-Beam–aware 3-finger open**, and **tap-blank-area to dismiss**.
+- **One-Command Personal Apple ID Deploy & AI-Ready Docs**: Run `./ios/scripts/deploy-iphone.sh` with any free Apple ID (no paid developer account required), or grab the unsigned `.ipa` from [GitHub Releases](https://github.com/Veviliano12/airhand-ios-enhanced/releases) to sideload without a Mac. See [iOS UX Guide (ZH)](docs/ios-ux-guide.zh-CN.md) and [AGENTS.md](AGENTS.md) for architecture and engineering notes.
+
+> 🎬 **Interactive Demos**
+
+#### 1. Remote Keyboard Input & Tap-Blank-to-Dismiss
+<p align="center"><img src="assets/demos/keyboard-ux.gif" width="760" alt="Remote Keyboard UX"></p>
+
+#### 2. macOS Spaces–Style Multi-Display Switching
+<p align="center"><img src="assets/demos/multi-display.gif" width="760" alt="Multi-Display Switching"></p>
+
+#### 3. Floating Landscape Obsidian Drawer
+<p align="center"><img src="assets/demos/landscape-drawer.gif" width="760" alt="Floating Landscape Drawer"></p>
+
 ## Performance
 
 Every stage from capture to display is built for low latency:
@@ -87,8 +107,8 @@ You need:
 ### 1. Deploy the relay server
 
 ```bash
-git clone https://github.com/sqlpxc/airhand.git
-cd airhand
+git clone https://github.com/Veviliano12/airhand-ios-enhanced.git
+cd airhand-ios-enhanced
 docker compose up -d
 docker compose logs airhand | grep fingerprint   # note the certificate's SHA-256 fingerprint
 ```

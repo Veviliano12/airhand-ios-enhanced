@@ -249,9 +249,19 @@ struct ServerPill: View {
 
     var body: some View {
         switch app.controller.server {
-        case .connected: StatusPill(color: Theme.good, text: L.t("server_online"))
-        case .connecting: StatusPill(color: Theme.warn, text: L.t("server_connecting"), spinning: true)
-        case .disconnected: StatusPill(color: Theme.bad, text: L.t("server_offline"))
+        case .connected:
+            StatusPill(color: Theme.good, text: L.t("server_online"))
+        case .connecting:
+            StatusPill(color: Theme.warn, text: L.t("server_connecting"), spinning: true)
+        case .disconnected(let reason):
+            Button {
+                app.show(Messages.problem(reason), action: L.t("retry")) {
+                    app.controller.restart()
+                }
+            } label: {
+                StatusPill(color: Theme.bad, text: L.t("server_offline"))
+            }
+            .buttonStyle(.plain)
         }
     }
 }

@@ -63,7 +63,14 @@ final class RemoteSession {
     /// 远端光标（UIKit 的画面直接观察，不经过 SwiftUI）
     @ObservationIgnored var onCursor: ((CursorState) -> Void)?
     @ObservationIgnored var onPhase: ((Phase) -> Void)?
+    @ObservationIgnored var onDisplaySwitched: ((DisplayInfo) -> Void)?
     @ObservationIgnored private(set) var cursor = CursorState()
+
+    /// 按物理空间从左到右排列的显示器列表
+    var orderedDisplays: [DisplayInfo] { displays.sortedPhysically }
+
+    /// 当前显示的显示器信息
+    var activeDisplayInfo: DisplayInfo? { displays.first { $0.index == currentDisplay } ?? displays.first }
 
     /// 对方的平台：连上之后以对方报告的为准，之前按系统名称猜
     var os: OsKind {
@@ -561,7 +568,26 @@ final class RemoteSession {
         }
     }
 
-    func selectDisplay(_ index: Int) { command { Commands.display($0, index) } }
+    func selectDisplay(_ index: Int) {
+        let target = displays.first { $0.index == index }
+        let changed = currentDisplay != index
+        if changed {
+            currentDisplay = index
+            if let target { onDisplaySwitched?(target) }
+        }
+        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+            self?.command { Commands.display($0, index) }
+        }
+    }
+
+    /// 按物理左右顺序循环切换上/下一块显示器（step = +1 下一块 / -1 上一块）
+    func switchDisplay(step: Int = 1) {
+        let list = orderedDisplays
+        guard list.count > 1 else { return }
+        let pos = list.firstIndex { $0.index == currentDisplay } ?? 0
+        let next = (pos + step % list.count + list.count) % list.count
+        selectDisplay(list[next].index)
+    }
 
     func setAudio(_ on: Bool) {
         audioOn = on

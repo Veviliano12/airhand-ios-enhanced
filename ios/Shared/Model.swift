@@ -94,19 +94,32 @@ enum ServerState: Equatable {
 struct DisplayInfo: Equatable, Identifiable {
     var index: Int
     var name: String
+    var x: Int = 0
+    var y: Int = 0
     var width: Int
     var height: Int
     var primary: Bool
     var id: Int { index }
 
-    var json: JSON { ["index": index, "name": name, "x": 0, "y": 0, "width": width, "height": height, "primary": primary] }
+    var json: JSON { ["index": index, "name": name, "x": x, "y": y, "width": width, "height": height, "primary": primary] }
 
     static func parse(_ o: JSON) -> DisplayInfo {
-        DisplayInfo(index: o.int("index") ?? 0, name: o.str("name") ?? "", width: o.int("width") ?? 0,
-                    height: o.int("height") ?? 0, primary: o.bool("primary"))
+        DisplayInfo(index: o.int("index") ?? 0, name: o.str("name") ?? "", x: o.int("x") ?? 0, y: o.int("y") ?? 0,
+                    width: o.int("width") ?? 0, height: o.int("height") ?? 0, primary: o.bool("primary"))
     }
 
     static func parseList(_ a: [Any]?) -> [DisplayInfo] { (a ?? []).compactMap { $0 as? JSON }.map(parse) }
+}
+
+extension Array where Element == DisplayInfo {
+    /// 按物理空间位置从左到右、从上到下排序（与真实多屏排列直觉一致）
+    var sortedPhysically: [DisplayInfo] {
+        sorted { a, b in
+            if a.x != b.x { return a.x < b.x }
+            if a.y != b.y { return a.y < b.y }
+            return a.index < b.index
+        }
+    }
 }
 
 /// 系统操作，与 Rust 的 `airhand_proto::session::SystemAction` 对应

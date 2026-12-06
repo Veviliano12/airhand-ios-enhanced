@@ -28,7 +28,12 @@ final class Gestures {
         func follow()
         func haptic()
         func ripple(_ p: CGPoint)
+        func didLeftTap(_ p: CGPoint)
         func toggleKeyboard()
+        func displaySwipeBegan()
+        func displaySwipeChanged(_ dx: CGFloat)
+        func displaySwipeEnded(_ dx: CGFloat, velocityX: CGFloat)
+        func displaySwipeCancelled()
         func touch(_ id: Int, _ phase: String, _ nx: CGFloat, _ ny: CGFloat)
     }
 
@@ -40,6 +45,8 @@ final class Gestures {
     var mode = Mode.trackpad
     var relative = false
     var lookGain: CGFloat?
+    /// 多屏且未放大时允许双指左右滑快速切屏
+    var canSwipeDisplay = false
     let slop: CGFloat
 
     private(set) var cursorX: CGFloat = 0.5
@@ -64,8 +71,10 @@ final class Gestures {
     private var downTimer: DispatchWorkItem?
     private var twoStartT: Double = 0, twoStartSpan: CGFloat = 0, twoStartCx: CGFloat = 0, twoStartCy: CGFloat = 0
     private var twoLastSpan: CGFloat = 0, twoLastCx: CGFloat = 0, twoLastCy: CGFloat = 0
+    private var twoSwipeStartCx: CGFloat = 0
     private var twoKind = 0
     private var twoMoved = false
+    private var twoSwiped = false
     private var maxFingers = 0
     private var wheelAccX: CGFloat = 0, wheelAccY: CGFloat = 0
     private var velX: CGFloat = 0, velY: CGFloat = 0
@@ -166,6 +175,10 @@ final class Gestures {
         longTimer?.cancel(); longTimer = nil
         maxFingers = max(maxFingers, ps.count)
         if ps.count >= 3 {
+            if kind == .two && twoKind == 3 {
+                twoKind = 0
+                out?.displaySwipeCancelled()
+            }
             endDrag()
             kind = .many
             return
@@ -178,11 +191,14 @@ final class Gestures {
             endDrag()
             kind = .two
             twoStartT = t
+            lastT = t
             let (cx, cy, span) = centroid(ps)
             twoStartCx = cx; twoStartCy = cy; twoStartSpan = span
             twoLastCx = cx; twoLastCy = cy; twoLastSpan = span
+            twoSwipeStartCx = cx
             twoKind = mode == .passthrough ? 2 : 0
             twoMoved = moved
+            twoSwiped = false
             wheelAccX = 0; wheelAccY = 0; velX = 0; velY = 0
         }
     }
@@ -275,9 +291,16 @@ final class Gestures {
         guard let out else { return }
         let (cx, cy, span) = centroid(ps)
         if twoKind == 0 {
+            let totalDx = cx - twoStartCx
+            let totalDy = cy - twoStartCy
             if abs(span - twoStartSpan) > slop * 2.5 {
                 twoKind = 2; twoMoved = true
-            } else if hypot(cx - twoStartCx, cy - twoStartCy) > slop {
+            } else if canSwipeDisplay && abs(totalDx) > slop * 1.3 && abs(totalDx) > abs(totalDy) * 1.5 {
+                // 双指明显水平滑动：进入交互式桌面翻屏，从当前点平滑起滑（零跳跃），支持中途反悔弹回
+                twoKind = 3; twoMoved = true
+                twoSwipeStartCx = cx
+                out.displaySwipeBegan()
+            } else if hypot(totalDx, totalDy) > slop {
                 twoKind = 1; twoMoved = true
             }
         }
@@ -293,6 +316,9 @@ final class Gestures {
         case 2:
             if twoLastSpan > 0, span > 0 { out.zoom(span / twoLastSpan, CGPoint(x: cx, y: cy)) }
             out.pan(dx, dy)
+        case 3:
+            velX = 0.55 * velX + 0.45 * (dx / dt)
+            out.displaySwipeChanged(cx - twoSwipeStartCx)
         default: break
         }
         twoLastCx = cx; twoLastCy = cy; twoLastSpan = span
@@ -322,6 +348,10 @@ final class Gestures {
                 if mode != .passthrough { click("right") }
             } else if twoKind == 1 {
                 startFling()
+            } else if twoKind == 3 {
+                let stale = (t - lastT) > 75
+                out.displaySwipeEnded(twoLastCx - twoSwipeStartCx, velocityX: stale ? 0 : velX * 1000)
+                twoKind = 0
             }
             kind = .done
         } else if kind == .many && remaining == 2 {
@@ -347,6 +377,7 @@ final class Gestures {
                     out.button("left", false)
                 } else if !moved && !longFired && t - startT < Self.tapMs {
                     click("left")
+                    out.didLeftTap(p.pt)
                     lastTapT = t; lastTapX = p.x; lastTapY = p.y
                 }
             case .touch:
@@ -355,6 +386,7 @@ final class Gestures {
                 } else if !longFired && !looking && !(turning && t - startT >= Self.tapMs) {
                     out.ripple(CGPoint(x: startX, y: startY))
                     click("left")
+                    out.didLeftTap(CGPoint(x: startX, y: startY))
                 }
             case .passthrough:
                 if pendingDown {
@@ -378,12 +410,17 @@ final class Gestures {
     }
 
     func cancel() {
+        if kind == .two && twoKind == 3 {
+            twoKind = 0
+            out?.displaySwipeCancelled()
+        }
         looking = false
         for (id, pos) in touchPos { touchUp(P(id: id, x: pos.x, y: pos.y), "cancel") }
         longTimer?.cancel()
         downTimer?.cancel()
         pendingDown = false
         endDrag()
+        twoKind = 0
         kind = .none
     }
 

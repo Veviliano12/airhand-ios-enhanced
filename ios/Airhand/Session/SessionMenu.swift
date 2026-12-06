@@ -11,31 +11,75 @@ struct SessionMenuActions {
     var tips: () -> Void
     var disconnect: () -> Void
     var minimize: () -> Void
+    var close: (() -> Void)? = nil
+    var onNavDepthChanged: ((Int) -> Void)? = nil
 }
 
-/// 远程画面的菜单（从画面边上的圆钮打开）：顶部是对方和连接信息，下面是常用操作和几个子页面
+private enum MenuRoute: Hashable {
+    case shortcuts, quality, clipboard, displays, privacy, game
+}
+
+/// 远程画面的菜单（横屏为右侧滑出抽屉，竖屏为底部半屏弹窗）：顶部是对方状态与多屏快切，下面是常用操作和子页面
 struct SessionMenu: View {
     let app: AppModel
     @Bindable var session: RemoteSession
     let ui: SessionUIState
     let actions: SessionMenuActions
+    var isDrawer: Bool = false
+    @State private var path: [MenuRoute] = []
     @Environment(\.dismiss) private var dismiss
 
     private var computer: Bool { !session.os.isPhone }
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
+        NavigationStack(path: $path) {
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: isDrawer ? 12 : 18) {
                     header
                     tiles
                     pages
                 }
-                .padding(.horizontal, 18)
-                .padding(.vertical, 12)
+                .padding(.horizontal, isDrawer ? 16 : 18)
+                .padding(.top, isDrawer ? 14 : 12)
+                .padding(.bottom, isDrawer ? 18 : 24)
             }
-            .background(Theme.bg.ignoresSafeArea())
+            .background(
+                ZStack(alignment: .topTrailing) {
+                    Theme.bg.ignoresSafeArea()
+                    if isDrawer {
+                        RadialGradient(
+                            colors: [Theme.c1.opacity(0.16), Theme.c3.opacity(0.06), .clear],
+                            center: .topTrailing,
+                            startRadius: 10,
+                            endRadius: 260
+                        )
+                        .ignoresSafeArea()
+                    }
+                }
+            )
             .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(for: MenuRoute.self) { route in
+                switch route {
+                case .shortcuts:
+                    ShortcutsPage(session: session, close: actions.close)
+                case .quality:
+                    QualityPage(app: app, session: session, close: actions.close)
+                case .clipboard:
+                    ClipboardPage(app: app, session: session, close: actions.close)
+                case .displays:
+                    DisplaysPage(session: session, close: actions.close)
+                case .privacy:
+                    PrivacyPage(session: session, close: actions.close)
+                case .game:
+                    GamePage(app: app, session: session, edit: actions.editGame, close: actions.close)
+                }
+            }
+        }
+        .onChange(of: path.count) { _, count in
+            actions.onNavDepthChanged?(count)
+        }
+        .onAppear {
+            actions.onNavDepthChanged?(path.count)
         }
         .preferredColorScheme(.dark)
     }
@@ -43,18 +87,48 @@ struct SessionMenu: View {
     // ── 顶部 ──
 
     private var header: some View {
-        HStack(spacing: 14) {
-            DeviceIcon(os: session.os, size: 48)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(session.hostName).font(.title3.weight(.bold)).foregroundStyle(Theme.text).lineLimit(1)
-                Text(statsLine).font(.caption).foregroundStyle(Theme.sub).lineLimit(2)
-                if let s = session.safety {
-                    Label(L.t("session_safety", s), systemImage: "checkmark.shield").font(.caption2).foregroundStyle(Theme.faint)
+        HStack(spacing: isDrawer ? 10 : 14) {
+            DeviceIcon(os: session.os, size: isDrawer ? 38 : 48)
+            VStack(alignment: .leading, spacing: isDrawer ? 3 : 4) {
+                HStack(spacing: 6) {
+                    Text(session.hostName)
+                        .font(isDrawer ? .subheadline.weight(.bold) : .title3.weight(.bold))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                    if let s = session.stats {
+                        Circle()
+                            .fill(s.direct ? Theme.good : Theme.warn)
+                            .frame(width: 6, height: 6)
+                            .shadow(color: (s.direct ? Theme.good : Theme.warn).opacity(0.85), radius: 4)
+                    }
+                }
+                Text(statsLine)
+                    .font(.system(size: isDrawer ? 11 : 12, weight: .medium, design: .monospaced))
+                    .foregroundStyle(Theme.sub)
+                    .lineLimit(isDrawer ? 1 : 2)
+                if !isDrawer, let s = session.safety {
+                    Label(L.t("session_safety", s), systemImage: "checkmark.shield")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.faint)
                 }
             }
-            Spacer(minLength: 0)
+            Spacer(minLength: 4)
+            if let close = actions.close {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    close()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundStyle(Color.white.opacity(0.75))
+                        .frame(width: 28, height: 28)
+                        .background(Color.white.opacity(0.09), in: Circle())
+                        .overlay(Circle().stroke(Color.white.opacity(0.12), lineWidth: 0.7))
+                }
+                .buttonStyle(TactileButtonStyle(scale: 0.9))
+            }
         }
-        .padding(.top, 8)
+        .padding(.top, isDrawer ? 2 : 8)
     }
 
     private var statsLine: String {
@@ -64,7 +138,7 @@ struct SessionMenu: View {
             parts.append("\(Int(s.fps.rounded())) fps")
             if let r = s.rttMs { parts.append(L.t("latency_ms", Int(r.rounded()))) }
             parts.append(s.kbps >= 1000 ? String(format: "%.1f Mbps", s.kbps / 1000) : "\(Int(s.kbps)) kbps")
-            if s.width > 0 { parts.append("\(s.width)×\(s.height)") }
+            if !isDrawer, s.width > 0 { parts.append("\(s.width)×\(s.height)") }
             parts.append(s.direct ? L.t("path_direct") : L.t("path_relayed"))
         }
         return parts.isEmpty ? (session.hostOs.isEmpty ? Code.format(session.code) : session.hostOs) : parts.joined(separator: " · ")
@@ -72,8 +146,15 @@ struct SessionMenu: View {
 
     // ── 常用操作 ──
 
+    private var tileColumns: [GridItem] {
+        if isDrawer {
+            return Array(repeating: GridItem(.flexible(), spacing: 8), count: 4)
+        }
+        return [GridItem(.adaptive(minimum: 84), spacing: 10)]
+    }
+
     private var tiles: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 10)], spacing: 10) {
+        LazyVGrid(columns: tileColumns, spacing: isDrawer ? 8 : 10) {
             if !session.viewOnly {
                 tile("keyboard", L.t("menu_keyboard")) { actions.keyboard() }
             }
@@ -107,24 +188,43 @@ struct SessionMenu: View {
 
     private func tile(_ icon: String, _ title: String, on: Bool = false, dim: Bool = false, tint: Color = Theme.text,
                       action: @escaping () -> Void) -> some View {
-        Button {
+        let isDanger = (tint == Theme.bad)
+        let radius: CGFloat = isDrawer ? 13 : 16
+        return Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             action()
         } label: {
-            VStack(spacing: 8) {
-                Image(systemName: icon).font(.system(size: 20, weight: .semibold))
+            VStack(spacing: isDrawer ? 5 : 8) {
+                Image(systemName: icon)
+                    .font(.system(size: isDrawer ? 16 : 20, weight: .semibold))
                     .foregroundStyle(on ? .white : tint)
-                Text(title).font(.caption.weight(.medium)).foregroundStyle(on ? .white : Theme.sub).lineLimit(1).minimumScaleFactor(0.7)
+                Text(title)
+                    .font(.system(size: isDrawer ? 10.5 : 12, weight: .semibold))
+                    .foregroundStyle(on ? .white : (isDanger ? Theme.bad.opacity(0.92) : Theme.sub))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.72)
             }
-            .frame(maxWidth: .infinity, minHeight: 74)
+            .padding(.horizontal, 4)
+            .frame(maxWidth: .infinity, minHeight: isDrawer ? 56 : 74)
             .background {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(on ? AnyShapeStyle(Theme.gradient) : AnyShapeStyle(Theme.card))
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .fill(
+                        on ? AnyShapeStyle(Theme.gradient) :
+                            (isDanger ? AnyShapeStyle(Theme.bad.opacity(0.11)) : AnyShapeStyle(Color(hex: 0x161B29)))
+                    )
             }
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Theme.stroke))
+            .overlay(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .stroke(
+                        on ? Color.white.opacity(0.24) :
+                            (isDanger ? Theme.bad.opacity(0.26) : Color.white.opacity(0.08)),
+                        lineWidth: 0.75
+                    )
+            )
+            .shadow(color: on ? Theme.c2.opacity(0.32) : .clear, radius: 8, y: 3)
             .opacity(dim ? 0.5 : 1)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(TactileButtonStyle(scale: 0.93))
     }
 
     // ── 子页面 ──
@@ -132,56 +232,181 @@ struct SessionMenu: View {
     private var pages: some View {
         VStack(spacing: 0) {
             if !session.viewOnly {
-                NavigationLink { ShortcutsPage(session: session) } label: { row("command", L.t("menu_shortcuts")) }
-                Divider().overlay(Theme.stroke).padding(.leading, 50)
+                NavigationLink(value: MenuRoute.shortcuts) { row("command", L.t("menu_shortcuts")) }
+                Divider().overlay(Theme.stroke).padding(.leading, isDrawer ? 42 : 50)
             }
-            NavigationLink { QualityPage(app: app, session: session) } label: {
+            NavigationLink(value: MenuRoute.quality) {
                 row("sparkles.tv", L.t("menu_quality"), value: Preset.match(session.quality).map { L.t("preset_\($0.rawValue)") })
             }
             if !session.viewOnly {
-                Divider().overlay(Theme.stroke).padding(.leading, 50)
-                NavigationLink { ClipboardPage(app: app, session: session) } label: { row("doc.on.clipboard", L.t("menu_clipboard")) }
-            }
-            if session.displays.count > 1 {
-                Divider().overlay(Theme.stroke).padding(.leading, 50)
-                NavigationLink { DisplaysPage(session: session) } label: { row("display.2", L.t("menu_displays")) }
+                Divider().overlay(Theme.stroke).padding(.leading, isDrawer ? 42 : 50)
+                NavigationLink(value: MenuRoute.clipboard) { row("doc.on.clipboard", L.t("menu_clipboard")) }
             }
             // 防窥模式：对方（Windows、Mac）说了它的状态才有；点开是开关和说明（开不了时写着为什么）
             if let p = session.privacyState, !session.viewOnly {
-                Divider().overlay(Theme.stroke).padding(.leading, 50)
-                NavigationLink { PrivacyPage(session: session) } label: {
+                Divider().overlay(Theme.stroke).padding(.leading, isDrawer ? 42 : 50)
+                NavigationLink(value: MenuRoute.privacy) {
                     row(p.active ? "lock.shield.fill" : "lock.shield", L.t("privacy_toggle"), value: L.t(p.active ? "on" : "off"))
                 }
             }
             if computer && !session.viewOnly {
-                Divider().overlay(Theme.stroke).padding(.leading, 50)
-                NavigationLink { GamePage(app: app, session: session, edit: actions.editGame) } label: {
+                Divider().overlay(Theme.stroke).padding(.leading, isDrawer ? 42 : 50)
+                NavigationLink(value: MenuRoute.game) {
                     row("gamecontroller", L.t("menu_game"), value: app.games.pref(session.code).enabled ? L.t("on") : L.t("off"))
                 }
             }
         }
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Theme.stroke))
+        .background(Color(hex: 0x151A28), in: RoundedRectangle(cornerRadius: isDrawer ? 15 : 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: isDrawer ? 15 : 18, style: .continuous)
+                .stroke(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.14), Color.white.opacity(0.05)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.75
+                )
+        )
     }
 
     private func row(_ icon: String, _ title: String, value: String? = nil) -> some View {
-        HStack(spacing: 14) {
-            Image(systemName: icon).font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.c3).frame(width: 24)
-            Text(title).foregroundStyle(Theme.text)
+        HStack(spacing: isDrawer ? 11 : 14) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Theme.c3.opacity(0.13))
+                    .frame(width: isDrawer ? 26 : 30, height: isDrawer ? 26 : 30)
+                Image(systemName: icon)
+                    .font(.system(size: isDrawer ? 13 : 15, weight: .semibold))
+                    .foregroundStyle(Theme.c3)
+            }
+            Text(title)
+                .font(isDrawer ? .subheadline.weight(.medium) : .body)
+                .foregroundStyle(Theme.text)
             Spacer()
-            if let value { Text(value).foregroundStyle(Theme.sub).font(.subheadline) }
-            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Theme.faint)
+            if let value { Text(value).foregroundStyle(Theme.sub).font(isDrawer ? .caption : .subheadline) }
+            Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(Theme.faint)
         }
-        .padding(.horizontal, 16)
-        .frame(minHeight: 52)
+        .padding(.horizontal, isDrawer ? 12 : 16)
+        .frame(minHeight: isDrawer ? 45 : 52)
         .contentShape(Rectangle())
     }
+}
+
+private struct DrawerCloseToolbar: ViewModifier {
+    let close: (() -> Void)?
+    func body(content: Content) -> some View {
+        content.toolbar {
+            if let close {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        close()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Color.white.opacity(0.85))
+                    }
+                    .accessibilityLabel(L.t("close"))
+                }
+            }
+        }
+    }
+}
+
+private extension View {
+    func drawerCloseButton(_ close: (() -> Void)?) -> some View {
+        modifier(DrawerCloseToolbar(close: close))
+    }
+}
+
+/// 统一的二级页面容器：绝对居中对称布局、细腻曜石顶光，配合浮空抽屉彻底消除左右偏移
+private struct SubpageShell<Content: View>: View {
+    let title: String
+    let close: (() -> Void)?
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(spacing: 14) {
+                content
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+            .padding(.bottom, 22)
+        }
+        .background(
+            ZStack(alignment: .topTrailing) {
+                Theme.bg.ignoresSafeArea()
+                RadialGradient(
+                    colors: [Theme.c1.opacity(0.12), Theme.c3.opacity(0.05), .clear],
+                    center: .topTrailing,
+                    startRadius: 10,
+                    endRadius: 240
+                )
+                .ignoresSafeArea()
+            }
+        )
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+        .drawerCloseButton(close)
+        .preferredColorScheme(.dark)
+    }
+}
+
+/// 统一的二级页面曜石居中卡片
+private struct SubpageCard<Content: View>: View {
+    var title: String? = nil
+    var footer: String? = nil
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let title {
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.sub)
+                    .padding(.horizontal, 6)
+            }
+            VStack(spacing: 0) {
+                content
+            }
+            .frame(maxWidth: .infinity)
+            .background(Color(hex: 0x151A28), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .stroke(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.14), Color.white.opacity(0.05)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.75
+                    )
+            )
+            if let footer, !footer.isEmpty {
+                Text(footer)
+                    .font(.caption2)
+                    .foregroundStyle(Theme.faint)
+                    .padding(.horizontal, 6)
+                    .padding(.top, 2)
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+private var subpageDivider: some View {
+    Divider().overlay(Color.white.opacity(0.07)).padding(.leading, 14)
 }
 
 // ───────────────────────────── 快捷键 ─────────────────────────────
 
 struct ShortcutsPage: View {
     let session: RemoteSession
+    var close: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     private var combos: [(String, [String])] {
@@ -204,33 +429,59 @@ struct ShortcutsPage: View {
     }
 
     var body: some View {
-        List {
+        SubpageShell(title: L.t("menu_shortcuts"), close: close) {
             if let actions = session.hello?.actions, !actions.isEmpty {
-                Section {
-                    ForEach(actions, id: \.self) { a in
-                        Button(L.t("action_\(a.rawValue)")) {
+                SubpageCard {
+                    ForEach(Array(actions.enumerated()), id: \.element) { idx, a in
+                        if idx > 0 { subpageDivider }
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             session.system(a)
                             dismiss()
+                        } label: {
+                            HStack {
+                                Text(L.t("action_\(a.rawValue)"))
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(Theme.text)
+                                Spacer()
+                                Image(systemName: "paperplane.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.c3)
+                            }
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 46)
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(TactileButtonStyle(scale: 0.98))
                     }
                 }
             }
             if !combos.isEmpty {
-                Section {
-                    ForEach(combos, id: \.0) { key, codes in
-                        Button(L.t(key)) {
+                SubpageCard {
+                    ForEach(Array(combos.enumerated()), id: \.element.0) { idx, item in
+                        if idx > 0 { subpageDivider }
+                        Button {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            session.input(Input.chord(codes))
+                            session.input(Input.chord(item.1))
+                        } label: {
+                            HStack {
+                                Text(L.t(item.0))
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(Theme.text)
+                                Spacer()
+                                Image(systemName: "arrow.up.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Theme.c3.opacity(0.85))
+                            }
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 46)
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(TactileButtonStyle(scale: 0.98))
                     }
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Theme.bg)
-        .navigationTitle(L.t("menu_shortcuts"))
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
     }
 }
 
@@ -239,68 +490,102 @@ struct ShortcutsPage: View {
 struct QualityPage: View {
     let app: AppModel
     let session: RemoteSession
+    var close: (() -> Void)? = nil
 
     var body: some View {
-        List {
-            Section {
-                ForEach(Preset.allCases) { p in
+        SubpageShell(title: L.t("menu_quality"), close: close) {
+            SubpageCard {
+                ForEach(Array(Preset.allCases.enumerated()), id: \.element.id) { idx, p in
+                    if idx > 0 { subpageDivider }
                     Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         session.setQuality(p.quality(session.quality.codec))
                         app.settings.preset = p.rawValue
                     } label: {
-                        HStack {
+                        HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(L.t("preset_\(p.rawValue)")).foregroundStyle(Theme.text)
-                                Text(L.t("preset_\(p.rawValue)_desc")).font(.caption).foregroundStyle(Theme.sub)
+                                Text(L.t("preset_\(p.rawValue)"))
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(Theme.text)
+                                Text(L.t("preset_\(p.rawValue)_desc"))
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.sub)
                             }
                             Spacer()
-                            if Preset.match(session.quality) == p { Image(systemName: "checkmark").foregroundStyle(Theme.c3) }
+                            if Preset.match(session.quality) == p {
+                                Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.c3)
+                            }
                         }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(TactileButtonStyle(scale: 0.98))
                 }
             }
-            Section(L.t("codec")) {
-                let usable = session.usableCodecs
-                let auto = app.settings.codec.isEmpty || !usable.contains(where: { $0.wire == app.settings.codec })
+
+            let usable = session.usableCodecs
+            let auto = app.settings.codec.isEmpty || !usable.contains(where: { $0.wire == app.settings.codec })
+            let encNote = session.encoder.map { e in
+                L.t("encoder_info", e.codec.label, e.width, e.height, e.name, e.hardware ? L.t("hardware") : L.t("software"))
+            }
+            SubpageCard(title: L.t("codec"), footer: encNote) {
                 Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     session.setCodec(nil)
                 } label: {
                     HStack {
-                        Text(L.t("codec_auto_value", usable.first?.short ?? "H.264")).foregroundStyle(Theme.text)
+                        Text(L.t("codec_auto_value", usable.first?.short ?? "H.264"))
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(Theme.text)
                         Spacer()
-                        if auto { Image(systemName: "checkmark").foregroundStyle(Theme.c3) }
+                        if auto { Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.c3) }
                     }
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 46)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(TactileButtonStyle(scale: 0.98))
+
                 ForEach(usable) { c in
+                    subpageDivider
                     Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         session.setCodec(c)
                     } label: {
                         HStack {
-                            Text(c.label).foregroundStyle(Theme.text)
+                            Text(c.label)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(Theme.text)
                             Spacer()
-                            if !auto && session.quality.codec == c { Image(systemName: "checkmark").foregroundStyle(Theme.c3) }
+                            if !auto && session.quality.codec == c {
+                                Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.c3)
+                            }
                         }
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 46)
+                        .contentShape(Rectangle())
                     }
-                }
-                if let e = session.encoder {
-                    Text(L.t("encoder_info", e.codec.label, e.width, e.height, e.name, e.hardware ? L.t("hardware") : L.t("software")))
-                        .font(.caption).foregroundStyle(Theme.sub)
+                    .buttonStyle(TactileButtonStyle(scale: 0.98))
                 }
             }
-            Section {
+
+            SubpageCard {
                 Toggle(isOn: Binding(get: { session.avSyncOn }, set: { session.setAvSync($0) })) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(L.t("av_sync"))
-                        Text(L.t("av_sync_desc")).font(.caption).foregroundStyle(Theme.sub)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(Theme.text)
+                        Text(L.t("av_sync_desc"))
+                            .font(.caption)
+                            .foregroundStyle(Theme.sub)
                     }
                 }
+                .tint(Theme.c2)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Theme.bg)
-        .navigationTitle(L.t("menu_quality"))
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
     }
 }
 
@@ -309,30 +594,40 @@ struct QualityPage: View {
 struct ClipboardPage: View {
     let app: AppModel
     let session: RemoteSession
+    var close: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        List {
-            Section {
+        SubpageShell(title: L.t("menu_clipboard"), close: close) {
+            SubpageCard {
                 Button { send(type: false) } label: { item("doc.on.clipboard", "clipboard_send", "clipboard_send_desc") }
+                    .buttonStyle(TactileButtonStyle(scale: 0.98))
+                subpageDivider
                 Button { send(type: true) } label: { item("keyboard.badge.ellipsis", "clipboard_type", "clipboard_type_desc") }
+                    .buttonStyle(TactileButtonStyle(scale: 0.98))
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Theme.bg)
-        .navigationTitle(L.t("menu_clipboard"))
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
     }
 
     private func item(_ icon: String, _ t: String, _ d: String) -> some View {
-        HStack(spacing: 14) {
-            Image(systemName: icon).foregroundStyle(Theme.c3).frame(width: 26)
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Theme.c3.opacity(0.14))
+                    .frame(width: 32, height: 32)
+                Image(systemName: icon)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Theme.c3)
+            }
             VStack(alignment: .leading, spacing: 2) {
-                Text(L.t(t)).foregroundStyle(Theme.text)
+                Text(L.t(t)).font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
                 Text(L.t(d)).font(.caption).foregroundStyle(Theme.sub)
             }
+            Spacer()
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .contentShape(Rectangle())
     }
 
     private func send(type: Bool) {
@@ -352,62 +647,80 @@ struct ClipboardPage: View {
 
 struct DisplaysPage: View {
     let session: RemoteSession
+    var close: (() -> Void)? = nil
 
     var body: some View {
-        List {
-            ForEach(session.displays) { d in
-                Button { session.selectDisplay(d.index) } label: {
-                    HStack {
-                        Image(systemName: "display").foregroundStyle(Theme.c3)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(d.name.isEmpty ? L.t("display_n", d.index + 1) : d.name).foregroundStyle(Theme.text)
-                            Text("\(d.width)×\(d.height)\(d.primary ? " · " + L.t("display_primary") : "")").font(.caption).foregroundStyle(Theme.sub)
+        SubpageShell(title: L.t("menu_displays"), close: close) {
+            SubpageCard {
+                ForEach(Array(session.orderedDisplays.enumerated()), id: \.element.id) { order, d in
+                    if order > 0 { subpageDivider }
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        session.selectDisplay(d.index)
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "display").foregroundStyle(Theme.c3)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(d.name.isEmpty ? L.t("display_n", order + 1) : d.name)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(Theme.text)
+                                Text("\(d.width)×\(d.height)\(d.primary ? " · " + L.t("display_primary") : "")")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.sub)
+                            }
+                            Spacer()
+                            if d.index == session.currentDisplay {
+                                Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.c3)
+                            }
                         }
-                        Spacer()
-                        if d.index == session.currentDisplay { Image(systemName: "checkmark").foregroundStyle(Theme.c3) }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 11)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(TactileButtonStyle(scale: 0.98))
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Theme.bg)
-        .navigationTitle(L.t("menu_displays"))
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
     }
 }
 
 // ───────────────────────────── 防窥模式 ─────────────────────────────
 
-/// 防窥模式：对方所有的显示器黑屏、键盘鼠标不起作用，只有控制端看得到、操作得了（和桌面版工具栏的盾牌菜单一样）。
-/// 开关下面写着现在怎么样：正在打开、开着、没能打开的原因、开不了的原因
+/// 防窥模式：对方所有的显示器黑屏、键盘鼠标不起作用，只有控制端看得到、操作得了（居中对称精致卡片）
 struct PrivacyPage: View {
     let session: RemoteSession
+    var close: (() -> Void)? = nil
 
     var body: some View {
-        List {
+        SubpageShell(title: L.t("privacy_toggle"), close: close) {
             if let s = session.privacyState {
-                Section {
+                SubpageCard(footer: s.usable ? L.t("privacy_note") : nil) {
                     Toggle(isOn: Binding(get: { session.privacyState?.active ?? false }, set: { session.setPrivacy($0) })) {
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: 4) {
                             Text(L.t("privacy_toggle"))
-                            Text(hint(s)).font(.caption).foregroundStyle(s == .failed ? Theme.bad : Theme.sub)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Theme.text)
+                            Text(hint(s))
+                                .font(.caption)
+                                .foregroundStyle(s == .failed ? Theme.bad : Theme.sub)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
+                    .tint(Theme.c2)
                     .disabled(!s.usable)
-                } footer: {
-                    if s.usable { Text(L.t("privacy_note")) }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 13)
                 }
             } else {
-                // 会话断了：对方还没重新说（重连上了接着显示，要不要开着已经在握手里告诉它了）
-                Text(L.t("session_reconnecting")).foregroundStyle(Theme.sub)
+                SubpageCard {
+                    Text(L.t("session_reconnecting"))
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.sub)
+                        .frame(maxWidth: .infinity)
+                        .padding(16)
+                }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Theme.bg)
-        .navigationTitle(L.t("privacy_toggle"))
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
     }
 
     private func hint(_ s: PrivacyState) -> String {
@@ -429,6 +742,7 @@ struct GamePage: View {
     let app: AppModel
     let session: RemoteSession
     let edit: (GameLayout) -> Void
+    var close: (() -> Void)? = nil
     @State private var newSheet = false
     @State private var renaming: GameLayout?
     @State private var name = ""
@@ -437,55 +751,87 @@ struct GamePage: View {
     private var store: GameStore { app.games }
 
     var body: some View {
-        List {
-            Section {
+        SubpageShell(title: L.t("menu_game"), close: close) {
+            SubpageCard(footer: L.t("game_tip")) {
                 Toggle(isOn: Binding(get: { store.pref(session.code).enabled }, set: { store.setEnabled(session.code, $0) })) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(L.t("game_show"))
+                        Text(L.t("game_show")).font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
                         Text(L.t("game_show_desc")).font(.caption).foregroundStyle(Theme.sub)
                     }
                 }
-            } footer: {
-                Text(L.t("game_tip"))
+                .tint(Theme.c2)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
             }
-            Section(L.t("game_layouts")) {
+
+            SubpageCard(title: L.t("game_layouts")) {
                 if store.layouts.isEmpty {
-                    Text(L.t("game_no_layouts")).foregroundStyle(Theme.sub)
+                    Text(L.t("game_no_layouts"))
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.sub)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
                 }
-                ForEach(store.layouts) { l in
+                ForEach(Array(store.layouts.enumerated()), id: \.element.id) { idx, l in
+                    if idx > 0 { subpageDivider }
                     let selected = (store.active(session.code)?.id ?? store.pref(session.code).layout) == l.id
-                    Button { store.select(session.code, l.id) } label: {
-                        HStack {
-                            Image(systemName: selected ? "largecircle.fill.circle" : "circle").foregroundStyle(selected ? Theme.c3 : Theme.faint)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(l.name).foregroundStyle(Theme.text)
-                                Text("\(l.items.count)").font(.caption).foregroundStyle(Theme.sub)
+                    HStack(spacing: 10) {
+                        Button { store.select(session.code, l.id) } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                                    .foregroundStyle(selected ? Theme.c3 : Theme.faint)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(l.name).font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
+                                    Text("\(l.items.count)").font(.caption).foregroundStyle(Theme.sub)
+                                }
+                                Spacer()
                             }
-                            Spacer()
-                            Menu {
-                                Button { edit(l) } label: { Label(L.t("game_edit"), systemImage: "slider.horizontal.3") }
-                                Button { name = l.name; renaming = l } label: { Label(L.t("rename"), systemImage: "pencil") }
-                                Button { _ = store.duplicate(l) } label: { Label(L.t("game_duplicate"), systemImage: "plus.square.on.square") }
-                                Button(role: .destructive) { deleting = l } label: { Label(L.t("delete"), systemImage: "trash") }
-                            } label: {
-                                Image(systemName: "ellipsis.circle").font(.title3).foregroundStyle(Theme.sub).frame(width: 40, height: 36)
-                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        Menu {
+                            Button { edit(l) } label: { Label(L.t("game_edit"), systemImage: "slider.horizontal.3") }
+                            Button { name = l.name; renaming = l } label: { Label(L.t("rename"), systemImage: "pencil") }
+                            Button { _ = store.duplicate(l) } label: { Label(L.t("game_duplicate"), systemImage: "plus.square.on.square") }
+                            Button(role: .destructive) { deleting = l } label: { Label(L.t("delete"), systemImage: "trash") }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                                .font(.title3)
+                                .foregroundStyle(Theme.sub)
+                                .frame(width: 36, height: 34)
                         }
                     }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
                 }
-                Button { newSheet = true } label: { Label(L.t("game_new"), systemImage: "plus") }
+                subpageDivider
+                Button { newSheet = true } label: {
+                    Label(L.t("game_new"), systemImage: "plus")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Theme.c3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 46)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(TactileButtonStyle(scale: 0.98))
             }
+
             if let active = store.active(session.code) {
-                Section {
-                    Button { edit(active) } label: { Label(L.t("game_edit"), systemImage: "slider.horizontal.3") }
+                SubpageCard {
+                    Button { edit(active) } label: {
+                        Label(L.t("game_edit"), systemImage: "slider.horizontal.3")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.text)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 46)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(TactileButtonStyle(scale: 0.98))
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Theme.bg)
-        .navigationTitle(L.t("menu_game"))
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
         .confirmationDialog(L.t("game_new_title"), isPresented: $newSheet, titleVisibility: .visible) {
             Button(L.t("game_tpl_shooter")) { create(GameTemplates.shooter()) }
             Button(L.t("game_tpl_skills")) { create(GameTemplates.skills()) }
