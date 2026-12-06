@@ -53,7 +53,7 @@ struct ScreenshotEditor: View {
 
     var body: some View {
         ZStack {
-            Color(hex: 0x06080F).ignoresSafeArea()
+            DesignTokens.Surface.canvas.ignoresSafeArea()
             VStack(spacing: 0) {
                 canvasArea
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -162,17 +162,7 @@ struct ScreenshotEditor: View {
     private var bottomToolbar: some View {
         HStack(spacing: 8) {
             // 取消
-            Button {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                onCancel()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 13.5, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.88))
-                    .frame(width: 34, height: 34)
-                    .background(Color.white.opacity(0.11), in: Circle())
-            }
-            .buttonStyle(TactileButtonStyle(scale: 0.92))
+            ObsidianCircleButton(icon: "xmark", size: 34, iconSize: 13.5, tint: .white.opacity(0.88), accessibilityLabelText: L.t("cancel"), action: onCancel)
 
             // 批注 / 裁剪工具组
             HStack(spacing: 4) {
@@ -228,8 +218,8 @@ struct ScreenshotEditor: View {
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
-            .background(Color(hex: 0x151A28), in: Capsule())
-            .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.7))
+            .background(DesignTokens.Surface.card, in: Capsule())
+            .overlay(Capsule().stroke(DesignTokens.Stroke.subtle, lineWidth: 0.7))
 
             Spacer(minLength: 4)
 
@@ -254,8 +244,8 @@ struct ScreenshotEditor: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 9)
-        .background(Color(hex: 0x0B0E17).opacity(0.95))
-        .overlay(alignment: .top) { Divider().overlay(Color.white.opacity(0.12)) }
+        .background(DesignTokens.Surface.chrome.opacity(0.95))
+        .overlay(alignment: .top) { Divider().overlay(DesignTokens.Stroke.subtle) }
     }
 
     // ───────────────────────────── 手势 ─────────────────────────────

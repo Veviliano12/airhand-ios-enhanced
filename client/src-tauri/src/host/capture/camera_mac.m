@@ -6,6 +6,8 @@
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <Foundation/Foundation.h>
+#include <mach/mach.h>
+#include <mach/mach_host.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
@@ -274,4 +276,35 @@ int ah_focused_is_text_input(void) {
         CFRelease(focused);
         return isInput;
     }
+}
+
+// Returns official NSProcessInfo.thermalState mapped to 0..=3 (0=Nominal, 1=Fair, 2=Serious, 3=Critical).
+int ah_thermal_state(void) {
+    @autoreleasepool {
+        switch ([NSProcessInfo processInfo].thermalState) {
+            case NSProcessInfoThermalStateNominal: return 0;
+            case NSProcessInfoThermalStateFair: return 1;
+            case NSProcessInfoThermalStateSerious: return 2;
+            case NSProcessInfoThermalStateCritical: return 3;
+            default: return 0;
+        }
+    }
+}
+
+// Reads cumulative Mach host CPU ticks via host_statistics(HOST_CPU_LOAD_INFO) with zero privileges.
+// Returns 1 on success, 0 on failure.
+int ah_cpu_ticks(uint64_t *active_out, uint64_t *total_out) {
+    if (!active_out || !total_out) return 0;
+    host_cpu_load_info_data_t info;
+    mach_msg_type_number_t count = HOST_CPU_LOAD_INFO_COUNT;
+    kern_return_t kr = host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, (host_info_t)&info, &count);
+    if (kr != KERN_SUCCESS) return 0;
+    uint64_t user = (uint64_t)info.cpu_ticks[CPU_STATE_USER];
+    uint64_t sys  = (uint64_t)info.cpu_ticks[CPU_STATE_SYSTEM];
+    uint64_t nice = (uint64_t)info.cpu_ticks[CPU_STATE_NICE];
+    uint64_t idle = (uint64_t)info.cpu_ticks[CPU_STATE_IDLE];
+    uint64_t active = user + sys + nice;
+    *active_out = active;
+    *total_out = active + idle;
+    return 1;
 }

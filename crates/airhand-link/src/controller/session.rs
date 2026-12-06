@@ -304,12 +304,15 @@ pub enum SessionEvent {
         state: PrivacyState,
         detail: Option<String>,
     },
-    /// macOS 被控端的「电池合盖不休眠（带着走模式）」状态与电量信息
+    /// macOS 被控端的「电池合盖不休眠（带着走模式）」状态、电量与热/CPU 监控信息
     BatteryAwake {
         on: bool,
         on_ac: bool,
         battery_pct: Option<u8>,
         error: Option<String>,
+        thermal_level: Option<u8>,
+        cpu_pct: Option<u8>,
+        temp_c: Option<f32>,
     },
     /// 被控端远程摄像头画面状态
     Camera {
@@ -817,12 +820,18 @@ pub(super) async fn run(
                     on_ac,
                     battery_pct,
                     error,
+                    thermal_level,
+                    cpu_pct,
+                    temp_c,
                 } => {
                     let _ = out.event(SessionEvent::BatteryAwake {
                         on,
                         on_ac,
                         battery_pct,
                         error,
+                        thermal_level,
+                        cpu_pct,
+                        temp_c,
                     });
                 }
                 HostMsg::Camera {

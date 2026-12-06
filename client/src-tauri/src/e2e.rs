@@ -443,6 +443,7 @@ async fn e2e_roundtrip() {
                     _ => {}
                 }
             }
+            HostMsg::BatteryAwake { .. } | HostMsg::Camera { .. } => {}
         }
     }
     let tone_ok = tone.is_some();

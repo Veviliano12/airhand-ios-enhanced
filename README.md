@@ -23,14 +23,24 @@ The same program is both the **host** (the device being controlled) and the **co
 > - **Spot a UI bug while reviewing on your iPhone?** Without a physical keyboard you can't hit screenshot shortcuts, and circling bugs with a remote trackpad cursor is painful.
 > - **Want to peek at your desk, hardware rig, or room remotely?** Opening Photo Booth clutters your Mac workspace.
 
-100% protocol-compatible with upstream Airhand v10 hosts and relays (all new control messages use high CBOR tags silently skipped by legacy peers), adding **3 Vibe Coding superpowers** plus **native iOS ergonomic polish**:
+100% protocol-compatible with upstream Airhand v10 hosts and relays (all new control messages use high CBOR tags silently skipped by legacy peers), adding **4 Vibe Coding superpowers** plus **native iOS ergonomic polish**:
 
-### 🔥 Three Core Vibe Coding Superpowers
+### 📊 Upstream Airhand vs. Airhand Enhanced
 
-1. **⚡ Lid-Closed On the Go (`合盖随身走` · Mac + iOS Synced)**
-   - **Pain point solved**: Your AI agent is mid-build/mid-refactor, and you have to leave right now.
+| Feature | Upstream Airhand | Airhand Enhanced (This Fork) |
+| :--- | :--- | :--- |
+| **⚡ Lid-Closed On the Go & Overheat Guard** | ❌ No (closing lid on battery sleeps Mac and kills AI tasks) | ✅ Mac + iPhone synced `SleepDisabled=1` + battery virtual display; live **Battery / CPU / Thermal State** strip right in the iOS header; auto overheat banner with 1-tap turn-off & ≤20% battery cutoff |
+| **✂️ Double-Tap Quick Screenshot & Smart Paste** | ❌ No (no keyboard shortcuts on phone to grab & annotate UI bugs) | ✅ Double-tap floating button for 0ms freeze, finger crop/circle/arrow, single `Copy` button writes PNG to Mac clipboard AND auto-pastes (`⌘V`) via `AXUIElement` if an AI input is focused |
+| **📷 Headless Remote Mac Camera in Spaces** | ❌ No (desktop capture only) | ✅ Zero-window AVFoundation capture mounted as `[ 1 ] [ 2 ] [ 3 ] [ 📷 ]` in multi-display Spaces; swiping back to desktop immediately releases camera hardware |
+| **🎙️ Global 44pt Pure Voice Input Bar** | ❌ No (must pop half-screen software keyboard) | ✅ Dual entry (Quick Actions & KeyBar mic) opens a 44pt floating bar without popping the system keyboard; on-device `SFSpeechRecognizer` live dictation with auto-Enter & remote-mic mutual exclusion |
+| **✨ iOS Ergonomics & Design System** | △ Basic (nested display picker, 3-finger keyboard) | ✅ Tap-input auto-keyboard (Retina I-Beam detection), macOS Spaces swipe + 20pt nano pill, iOS HIG Gestalt drawer & unified Design Tokens / Obsidian components |
+
+### 🔥 Four Core Vibe Coding Superpowers
+
+1. **⚡ Lid-Closed On the Go (`合盖随身走` · Mac + iOS Synced + Overheat Protection)**
+   - **Pain point solved**: Your AI agent is mid-build/mid-refactor, and you have to leave right now — without worrying about your Mac sleeping or overheating in your bag.
    - **How it works**: Connect your Mac to Wi-Fi or your phone's hotspot, toggle **`★ Lid-Closed On the Go`** in the Mac menu bar (shows live `⚡ 12m` elapsed timer) or from your iPhone drawer, unplug power, **close the lid and walk away**!
-   - **Under the hood**: Enables `SleepDisabled=1` AND pre-stages Airhand's virtual display even on battery so background tasks stay online and your phone gets an instant, crisp live desktop (zero black screen). Auto-disables at ≤ 20% unplugged battery or on app quit; toggle off from your phone anytime before placing the Mac into a closed bag.
+   - **Under the hood**: Enables `SleepDisabled=1` AND pre-stages Airhand's virtual display on battery; samples official `NSProcessInfo.thermalState` + Mach CPU load every 15s (zero `sudo`, zero private APIs) and surfaces live Battery / CPU / Thermal telemetry directly in the iOS menu header, firing an instant overheat banner with a 1-tap **Turn Off Lid Awake** action whenever thermal pressure hits Serious/Critical or sustained unplugged CPU ≥ 85%. Auto-disables at ≤ 20% battery or on app quit.
 
 <p align="center"><img src="assets/demos/lid-closed-go.gif" width="760" alt="Lid-Closed On the Go Demo"></p>
 
@@ -47,6 +57,16 @@ The same program is both the **host** (the device being controlled) and the **co
    - **On-demand privacy & battery**: Zero preview window on Mac (AVFoundation NV12 zero-copy straight into VideoToolbox). Swiping back to a desktop **automatically stops the Mac camera hardware** (turning off the green LED) while keeping `[ 📷 ]` pinned for instant swipe-back; fully respects macOS Camera TCC permission, hardware LED, and includes a one-click stop item in the Mac menu bar.
 
 <p align="center"><img src="assets/demos/remote-camera-space.gif" width="760" alt="Remote Camera in Multi-Display Demo"></p>
+
+4. **🎙️ WeChat-Style Hold-to-Talk Voice Input (Release to Type/Copy · Slide to Edit)**
+   - **Pain point solved**: Typing prompts while walking or reviewing code in landscape blocks half the remote screen — you want to speak naturally, fix an occasional typo effortlessly, and never lose text even if no input box is focused yet.
+   - **How it works**: **Press and hold the floating button to speak** → a compact **7-bar live-waveform Obsidian pill** grows elastically with your words at the top (never blocking Mac's bottom AI chat box), alongside `× Cancel` and `✎ Edit` satellite targets:
+     - **Release in place**: cleanly captures trailing syllables, types straight into a focused Mac input, or **automatically saves to the Mac clipboard** if no input is active yet;
+     - **Slide inward to `✎ Edit` & release**: stops recording immediately and **auto-focuses the draft card with the keyboard ready in one step** — fix typos and tap **`✓ Confirm`**.
+
+<p align="center"><img src="assets/demos/voice-hold-input.gif" width="760" alt="WeChat-Style Hold-to-Talk Voice Input Demo"></p>
+
+<p align="center"><img src="assets/demos/thermal-telemetry.gif" width="760" alt="Externalized Thermal & CPU Telemetry and Overheat Alert Demo"></p>
 
 ### 💎 Native iOS Ergonomic Polish
 

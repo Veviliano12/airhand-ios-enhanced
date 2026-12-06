@@ -245,10 +245,26 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
     {
         let label = if on {
             let dur = st.host.battery_awake_elapsed.as_deref().unwrap_or("<1m");
-            tr!(
-                "★ 合盖随身走（已开启 · ⚡ {dur}）",
-                "★ Lid-Closed On the Go (On · ⚡ {dur})"
-            )
+            #[cfg(target_os = "macos")]
+            let hot = {
+                unsafe extern "C" {
+                    fn ah_thermal_state() -> i32;
+                }
+                unsafe { ah_thermal_state() >= 2 }
+            };
+            #[cfg(not(target_os = "macos"))]
+            let hot = false;
+            if hot {
+                tr!(
+                    "★ 合盖随身走（已开启 · ⚡ {dur} · 过热警告）",
+                    "★ Lid-Closed On the Go (On · ⚡ {dur} · Hot)"
+                )
+            } else {
+                tr!(
+                    "★ 合盖随身走（已开启 · ⚡ {dur}）",
+                    "★ Lid-Closed On the Go (On · ⚡ {dur})"
+                )
+            }
         } else {
             tr!(
                 "★ 合盖随身走",

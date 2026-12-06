@@ -3,6 +3,7 @@ import UIKit
 
 struct SessionMenuActions {
     var keyboard: () -> Void
+    var voice: () -> Void
     var screenshot: () -> Void
     var fit: () -> Void
     var rotate: (() -> Void)?
@@ -31,21 +32,34 @@ struct SessionMenu: View {
     @Environment(\.dismiss) private var dismiss
 
     private var computer: Bool { !session.os.isPhone }
+    private var hInset: CGFloat {
+        isDrawer ? DesignTokens.Layout.drawerInset : DesignTokens.Layout.sheetInset
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: isDrawer ? 12 : 18) {
-                    header
-                    tiles
-                    pages
+            VStack(spacing: 0) {
+                // 置顶固定 52pt 导航信息栏：与全部二级子页共享完全相同的顶栏高度、30pt 关闭圆钮与左右键线，推入零跳变
+                pinnedHeader
+
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: DesignTokens.Layout.sectionGap) {
+                        // 外置硬件实时遥测条（电量 / CPU 负载 / 机身热状态一眼直达，无需点进二级页）
+                        if let b = session.batteryAwake {
+                            telemetryStrip(b)
+                        }
+                        tiles
+                        pages
+                        sessionFooterActions
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, hInset)
+                    .padding(.top, DesignTokens.Spacing.lg)
+                    .padding(.bottom, DesignTokens.Spacing.xxl)
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, isDrawer ? 16 : 18)
-                .padding(.top, isDrawer ? 14 : 12)
-                .padding(.bottom, isDrawer ? 18 : 24)
+                .contentMargins(.horizontal, 0, for: .scrollContent)
             }
-            .contentMargins(.horizontal, 0, for: .scrollContent)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .ignoresSafeArea(.container, edges: isDrawer ? .horizontal : [])
             .background(
                 ZStack(alignment: .topTrailing) {
@@ -65,19 +79,19 @@ struct SessionMenu: View {
             .navigationDestination(for: MenuRoute.self) { route in
                 switch route {
                 case .shortcuts:
-                    ShortcutsPage(session: session, close: actions.close)
+                    ShortcutsPage(session: session, close: actions.close, isDrawer: isDrawer)
                 case .quality:
-                    QualityPage(app: app, session: session, close: actions.close)
+                    QualityPage(app: app, session: session, close: actions.close, isDrawer: isDrawer)
                 case .clipboard:
-                    ClipboardPage(app: app, session: session, close: actions.close)
+                    ClipboardPage(app: app, session: session, close: actions.close, isDrawer: isDrawer)
                 case .displays:
-                    DisplaysPage(session: session, close: actions.close)
+                    DisplaysPage(session: session, close: actions.close, isDrawer: isDrawer)
                 case .privacy:
-                    PrivacyPage(session: session, close: actions.close)
+                    PrivacyPage(session: session, close: actions.close, isDrawer: isDrawer)
                 case .batteryAwake:
-                    BatteryAwakePage(session: session, close: actions.close)
+                    BatteryAwakePage(session: session, close: actions.close, isDrawer: isDrawer)
                 case .game:
-                    GamePage(app: app, session: session, edit: actions.editGame, close: actions.close)
+                    GamePage(app: app, session: session, edit: actions.editGame, close: actions.close, isDrawer: isDrawer)
                 }
             }
         }
@@ -91,92 +105,189 @@ struct SessionMenu: View {
         .preferredColorScheme(.dark)
     }
 
-    // ── 顶部 ──
+    // ── 顶部固定信息栏（与二级子页导航栏像素级对齐） ──
 
-    private var header: some View {
-        HStack(spacing: isDrawer ? 10 : 14) {
-            DeviceIcon(os: session.os, size: isDrawer ? 38 : 48)
-            VStack(alignment: .leading, spacing: isDrawer ? 3 : 4) {
+    private var pinnedHeader: some View {
+        HStack(spacing: 10) {
+            DeviceIcon(os: session.os, size: 32)
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(session.hostName)
-                        .font(isDrawer ? .subheadline.weight(.bold) : .title3.weight(.bold))
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(Theme.text)
                         .lineLimit(1)
                     if let s = session.stats {
                         Circle()
                             .fill(s.direct ? Theme.good : Theme.warn)
                             .frame(width: 6, height: 6)
-                            .shadow(color: (s.direct ? Theme.good : Theme.warn).opacity(0.85), radius: 4)
+                            .shadow(color: (s.direct ? Theme.good : Theme.warn).opacity(0.85), radius: 3)
                     }
                 }
                 Text(statsLine)
-                    .font(.system(size: isDrawer ? 11 : 12, weight: .medium, design: .monospaced))
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
                     .foregroundStyle(Theme.sub)
-                    .lineLimit(isDrawer ? 1 : 2)
-                if !isDrawer, let s = session.safety {
-                    Label(L.t("session_safety", s), systemImage: "checkmark.shield")
-                        .font(.caption2)
-                        .foregroundStyle(Theme.faint)
-                }
+                    .lineLimit(1)
             }
-            Spacer(minLength: 4)
+            Spacer(minLength: 6)
             if let close = actions.close {
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    close()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11.5, weight: .bold))
-                        .foregroundStyle(Color.white.opacity(0.75))
-                        .frame(width: 28, height: 28)
-                        .background(Color.white.opacity(0.09), in: Circle())
-                        .overlay(Circle().stroke(Color.white.opacity(0.12), lineWidth: 0.7))
-                }
-                .buttonStyle(TactileButtonStyle(scale: 0.9))
+                ObsidianCircleButton(
+                    icon: "xmark",
+                    size: DesignTokens.Layout.navButtonSize,
+                    iconSize: 11.5,
+                    tint: Color.white.opacity(0.78),
+                    accessibilityLabelText: L.t("close"),
+                    action: close
+                )
             }
         }
-        .padding(.top, isDrawer ? 2 : 8)
+        .frame(maxWidth: .infinity)
+        .frame(height: DesignTokens.Layout.navBarHeight)
+        .padding(.top, isDrawer ? 0 : 6)
+        .padding(.horizontal, hInset)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(DesignTokens.Stroke.hairline)
+                .frame(height: 0.5)
+        }
+    }
+
+    // ── 外置实时硬件遥测条（电量 / CPU / 热状态，iOS Widget 三栏美学，点击直达合盖随身走） ──
+
+    private func thermalMeta(_ level: Int?) -> (label: String, color: Color, icon: String) {
+        switch level {
+        case 0: return (L.t("thermal_nominal"), DesignTokens.Semantic.thermalNominal, "thermometer.low")
+        case 1: return (L.t("thermal_fair"), DesignTokens.Semantic.thermalFair, "thermometer.medium")
+        case 2: return (L.t("thermal_serious"), DesignTokens.Semantic.thermalSerious, "thermometer.high")
+        case 3: return (L.t("thermal_critical"), DesignTokens.Semantic.thermalCritical, "flame.fill")
+        default: return (L.t("thermal_unknown"), Theme.sub, "thermometer")
+        }
+    }
+
+    private func cpuTone(_ pct: Int) -> Color {
+        if pct >= 85 { return DesignTokens.Semantic.thermalCritical }
+        if pct >= 65 { return DesignTokens.Semantic.thermalFair }
+        return DesignTokens.Semantic.thermalNominal
+    }
+
+    private func telemetryStrip(_ b: BatteryAwakeState) -> some View {
+        let thermal = thermalMeta(b.thermalLevel)
+        let cpuCol = b.cpuPct.map(cpuTone) ?? Theme.sub
+        let battCol: Color = b.onAc ? Theme.good : ((b.batteryPct ?? 100) <= 20 ? Theme.warn : Theme.c3)
+
+        return NavigationLink(value: MenuRoute.batteryAwake) {
+            ObsidianCard(cornerRadius: DesignTokens.Radius.lg) {
+                HStack(spacing: 0) {
+                    // 1. 供电 / 电量
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 4) {
+                            Image(systemName: b.onAc ? "bolt.fill" : "battery.75")
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundStyle(battCol)
+                            Text(b.batteryPct.map { "\($0)%" } ?? "AC")
+                                .font(.system(size: 13.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(Theme.text)
+                        }
+                        Text(b.on ? L.t("telemetry_awake_on") : L.t(b.onAc ? "battery_awake_ac" : "battery_awake_batt"))
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(b.on ? Theme.c3 : Theme.sub)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 12)
+                    .padding(.trailing, 8)
+
+                    Rectangle().fill(DesignTokens.Stroke.hairline).frame(width: 0.5, height: 28)
+
+                    // 2. 系统 CPU 占用 + 迷你实时条
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "cpu")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(cpuCol)
+                            Text(b.cpuPct.map { "\($0)%" } ?? "—")
+                                .font(.system(size: 13.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(Theme.text)
+                        }
+                        GeometryReader { geo in
+                            let ratio = CGFloat(min(max(b.cpuPct ?? 0, 0), 100)) / 100.0
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.white.opacity(0.09))
+                                Capsule()
+                                    .fill(cpuCol)
+                                    .frame(width: max(ratio * geo.size.width, ratio > 0 ? 4 : 0))
+                            }
+                        }
+                        .frame(height: 3.5)
+                        .animation(DesignTokens.Motion.banner, value: b.cpuPct)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10)
+
+                    Rectangle().fill(DesignTokens.Stroke.hairline).frame(width: 0.5, height: 28)
+
+                    // 3. 机身热压力（及可选温度）
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 4) {
+                            Image(systemName: thermal.icon)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(thermal.color)
+                            Text(thermal.label)
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(thermal.color)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                        Text(b.tempC.map { String(format: "%.1f°C", $0) } ?? L.t("telemetry_thermal"))
+                            .font(.system(size: 10, weight: .medium, design: b.tempC != nil ? .monospaced : .default))
+                            .foregroundStyle(Theme.sub)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 10)
+                    .padding(.trailing, 10)
+                }
+                .padding(.vertical, 11)
+            }
+        }
+        .buttonStyle(TactileButtonStyle(scale: 0.98))
     }
 
     private var statsLine: String {
         var parts: [String] = []
         if let e = session.encoder { parts.append(e.codec.short) }
         if let s = session.stats {
-            parts.append("\(Int(s.fps.rounded())) fps")
+            parts.append("\(Int(s.fps.rounded()))fps")
             if let r = s.rttMs { parts.append(L.t("latency_ms", Int(r.rounded()))) }
-            parts.append(s.kbps >= 1000 ? String(format: "%.1f Mbps", s.kbps / 1000) : "\(Int(s.kbps)) kbps")
-            if !isDrawer, s.width > 0 { parts.append("\(s.width)×\(s.height)") }
             parts.append(s.direct ? L.t("path_direct") : L.t("path_relayed"))
         }
         return parts.isEmpty ? (session.hostOs.isEmpty ? Code.format(session.code) : session.hostOs) : parts.joined(separator: " · ")
     }
 
-    // ── 常用操作（清晰分区：常用操作 / 设备与画面 / 会话管理） ──
+    // ── 宫格快捷区（严格 4 列满排对称，消灭 4+1 孤儿格与 4+3 缺口格） ──
 
     private func gridColumns(_ count: Int) -> [GridItem] {
-        if isDrawer {
-            return Array(repeating: GridItem(.flexible(), spacing: 8), count: count)
-        }
-        return Array(repeating: GridItem(.flexible(), spacing: 10), count: min(count, 4))
+        let gap: CGFloat = isDrawer ? DesignTokens.Spacing.sm : 10
+        return Array(repeating: GridItem(.flexible(), spacing: gap), count: count)
     }
 
-    private func tileSectionHeader(_ title: String) -> some View {
+    private func sectionLabel(_ title: String) -> some View {
         Text(title)
-            .font(.system(size: isDrawer ? 10.5 : 11.5, weight: .semibold))
-            .foregroundStyle(Theme.faint)
-            .padding(.horizontal, 4)
-            .padding(.top, isDrawer ? 2 : 4)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(Theme.sub)
+            .padding(.horizontal, 6)
     }
 
     private var tiles: some View {
-        VStack(alignment: .leading, spacing: isDrawer ? 10 : 14) {
-            // 1. 常用操作：最高频的输入、截图、操控与传文件
+        let gap: CGFloat = isDrawer ? DesignTokens.Spacing.sm : 10
+        return VStack(alignment: .leading, spacing: DesignTokens.Layout.sectionGap) {
+            // 1. 常用操作：严格 4 格满排（键盘 / 语音输入 / 截图批注 / 操控模式），零孤儿格
             if !session.viewOnly || computer {
-                VStack(alignment: .leading, spacing: isDrawer ? 6 : 8) {
-                    tileSectionHeader(L.t("menu_sec_quick"))
-                    LazyVGrid(columns: gridColumns(4), spacing: isDrawer ? 8 : 10) {
+                VStack(alignment: .leading, spacing: DesignTokens.Layout.sectionHeaderGap) {
+                    sectionLabel(L.t("menu_sec_quick"))
+                    LazyVGrid(columns: gridColumns(4), spacing: gap) {
                         if !session.viewOnly {
                             tile("keyboard", L.t("menu_keyboard")) { actions.keyboard() }
+                            tile("waveform.circle", L.t("menu_voice")) { actions.voice() }
                             tile("camera.viewfinder", L.t("menu_screenshot")) { actions.screenshot() }
                         }
                         if computer {
@@ -185,17 +296,14 @@ struct SessionMenu: View {
                                 actions.mode(ui.effectiveMode == "touch" ? "trackpad" : "touch")
                             }
                         }
-                        if !session.viewOnly {
-                            tile("doc.badge.arrow.up", L.t("menu_files")) { actions.files() }
-                        }
                     }
                 }
             }
 
-            // 2. 设备与画面：声音、麦克风、摄像头、合盖随身走、锁鼠标、画面适配与旋转
-            VStack(alignment: .leading, spacing: isDrawer ? 6 : 8) {
-                tileSectionHeader(L.t("menu_sec_device"))
-                LazyVGrid(columns: gridColumns(4), spacing: isDrawer ? 8 : 10) {
+            // 2. 设备与画面：媒体与画面控制 4 列整齐矩阵（iPhone 连 Mac 刚好 4×2 = 8 格满排）
+            VStack(alignment: .leading, spacing: DesignTokens.Layout.sectionHeaderGap) {
+                sectionLabel(L.t("menu_sec_device"))
+                LazyVGrid(columns: gridColumns(4), spacing: gap) {
                     tile(session.audioOn ? "speaker.wave.2.fill" : "speaker.slash", L.t("menu_sound"), on: session.audioOn) {
                         session.setAudio(!session.audioOn)
                     }
@@ -219,23 +327,16 @@ struct SessionMenu: View {
                             session.setBatteryAwake(!b.on)
                         }
                     }
+                    tile("arrow.down.right.and.arrow.up.left", L.t("menu_fit")) { actions.fit() }
+                    if let r = actions.rotate { tile("rotate.right", L.t("menu_rotate"), action: r) }
                     if computer {
                         tile(session.mouseLock ? "lock.fill" : "lock.open", L.t("menu_mouse_lock"), on: session.mouseLock) {
                             session.mouseLock.toggle()
                         }
                     }
-                    tile("arrow.down.right.and.arrow.up.left", L.t("menu_fit")) { actions.fit() }
-                    if let r = actions.rotate { tile("rotate.right", L.t("menu_rotate"), action: r) }
-                }
-            }
-
-            // 3. 会话管理：手势说明、回到首页、断开连接（隔离危险操作，避免误触）
-            VStack(alignment: .leading, spacing: isDrawer ? 6 : 8) {
-                tileSectionHeader(L.t("menu_sec_session"))
-                LazyVGrid(columns: gridColumns(3), spacing: isDrawer ? 8 : 10) {
-                    tile("hand.raised", L.t("menu_help")) { actions.tips() }
-                    tile("rectangle.portrait.and.arrow.forward", L.t("menu_minimize")) { actions.minimize() }
-                    tile("xmark.circle.fill", L.t("disconnect"), tint: Theme.bad) { actions.disconnect() }
+                    if !session.viewOnly {
+                        tile("doc.badge.arrow.up", L.t("menu_files")) { actions.files() }
+                    }
                 }
             }
         }
@@ -243,272 +344,139 @@ struct SessionMenu: View {
 
     private func tile(_ icon: String, _ title: String, on: Bool = false, dim: Bool = false, tint: Color = Theme.text,
                       action: @escaping () -> Void) -> some View {
-        let isDanger = (tint == Theme.bad)
-        let radius: CGFloat = isDrawer ? 13 : 16
-        return Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            action()
-        } label: {
-            VStack(spacing: isDrawer ? 5 : 8) {
-                Image(systemName: icon)
-                    .font(.system(size: isDrawer ? 16 : 20, weight: .semibold))
-                    .foregroundStyle(on ? .white : tint)
-                Text(title)
-                    .font(.system(size: isDrawer ? 10.5 : 12, weight: .semibold))
-                    .foregroundStyle(on ? .white : (isDanger ? Theme.bad.opacity(0.92) : Theme.sub))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
-            }
-            .padding(.horizontal, 4)
-            .frame(maxWidth: .infinity, minHeight: isDrawer ? 56 : 74)
-            .background {
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .fill(
-                        on ? AnyShapeStyle(Theme.gradient) :
-                            (isDanger ? AnyShapeStyle(Theme.bad.opacity(0.11)) : AnyShapeStyle(Color(hex: 0x161B29)))
-                    )
-            }
-            .overlay(
-                RoundedRectangle(cornerRadius: radius, style: .continuous)
-                    .stroke(
-                        on ? Color.white.opacity(0.24) :
-                            (isDanger ? Theme.bad.opacity(0.26) : Color.white.opacity(0.08)),
-                        lineWidth: 0.75
-                    )
-            )
-            .shadow(color: on ? Theme.c2.opacity(0.32) : .clear, radius: 8, y: 3)
-            .opacity(dim ? 0.5 : 1)
-        }
-        .buttonStyle(TactileButtonStyle(scale: 0.93))
+        ObsidianTile(icon: icon, title: title, isDrawer: isDrawer, on: on, dim: dim, tint: tint, action: action)
     }
 
-    // ── 子页面 ──
+    // ── 偏好与高级（对标 iOS 设置 InsetGrouped：28pt 圆角彩标 + 54pt 对齐文字起始线分割线） ──
+
+    private var insetDivider: some View {
+        Divider()
+            .overlay(DesignTokens.Stroke.hairline)
+            .padding(.leading, DesignTokens.Layout.rowDividerInset)
+    }
 
     private var pages: some View {
-        VStack(spacing: 0) {
-            if !session.viewOnly {
-                NavigationLink(value: MenuRoute.shortcuts) { row("command", L.t("menu_shortcuts")) }
-                Divider().overlay(Theme.stroke).padding(.leading, isDrawer ? 42 : 50)
-            }
-            NavigationLink(value: MenuRoute.quality) {
-                row("sparkles.tv", L.t("menu_quality"), value: Preset.match(session.quality).map { L.t("preset_\($0.rawValue)") })
-            }
-            if !session.viewOnly {
-                Divider().overlay(Theme.stroke).padding(.leading, isDrawer ? 42 : 50)
-                NavigationLink(value: MenuRoute.clipboard) { row("doc.on.clipboard", L.t("menu_clipboard")) }
-            }
-            // 合盖随身走（仅增强版 macOS 被控端显示）
-            if let b = session.batteryAwake, !session.viewOnly {
-                Divider().overlay(Theme.stroke).padding(.leading, isDrawer ? 42 : 50)
-                let pct = b.batteryPct.map { " · \($0)%" } ?? ""
-                NavigationLink(value: MenuRoute.batteryAwake) {
-                    row(b.on ? "bolt.circle.fill" : "bolt.circle", L.t("battery_awake_title"), value: L.t(b.on ? "on" : "off") + pct)
+        VStack(alignment: .leading, spacing: DesignTokens.Layout.sectionHeaderGap) {
+            sectionLabel(L.t("menu_sec_more"))
+            ObsidianCard(cornerRadius: DesignTokens.Radius.lg) {
+                if !session.viewOnly {
+                    NavigationLink(value: MenuRoute.shortcuts) { row("command", L.t("menu_shortcuts")) }
+                    insetDivider
                 }
-            }
-            // 防窥模式：对方（Windows、Mac）说了它的状态才有；点开是开关和说明（开不了时写着为什么）
-            if let p = session.privacyState, !session.viewOnly {
-                Divider().overlay(Theme.stroke).padding(.leading, isDrawer ? 42 : 50)
-                NavigationLink(value: MenuRoute.privacy) {
-                    row(p.active ? "lock.shield.fill" : "lock.shield", L.t("privacy_toggle"), value: L.t(p.active ? "on" : "off"))
+                NavigationLink(value: MenuRoute.quality) {
+                    row("sparkles.tv", L.t("menu_quality"), value: Preset.match(session.quality).map { L.t("preset_\($0.rawValue)") })
                 }
-            }
-            if computer && !session.viewOnly {
-                Divider().overlay(Theme.stroke).padding(.leading, isDrawer ? 42 : 50)
-                NavigationLink(value: MenuRoute.game) {
-                    row("gamecontroller", L.t("menu_game"), value: app.games.pref(session.code).enabled ? L.t("on") : L.t("off"))
+                if !session.viewOnly {
+                    insetDivider
+                    NavigationLink(value: MenuRoute.clipboard) { row("doc.on.clipboard", L.t("menu_clipboard")) }
                 }
+                if let b = session.batteryAwake, !session.viewOnly {
+                    insetDivider
+                    NavigationLink(value: MenuRoute.batteryAwake) {
+                        row(b.on ? "bolt.circle.fill" : "bolt.circle", L.t("battery_awake_title"), value: L.t(b.on ? "on" : "off"))
+                    }
+                }
+                if let p = session.privacyState, !session.viewOnly {
+                    insetDivider
+                    NavigationLink(value: MenuRoute.privacy) {
+                        row(p.active ? "lock.shield.fill" : "lock.shield", L.t("privacy_toggle"), value: L.t(p.active ? "on" : "off"))
+                    }
+                }
+                if computer && !session.viewOnly {
+                    insetDivider
+                    NavigationLink(value: MenuRoute.game) {
+                        row("gamecontroller", L.t("menu_game"), value: app.games.pref(session.code).enabled ? L.t("on") : L.t("off"))
+                    }
+                }
+                insetDivider
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    actions.tips()
+                } label: {
+                    row("hand.raised", L.t("menu_help"))
+                }
+                .buttonStyle(TactileButtonStyle(scale: 0.99))
             }
         }
-        .background(Color(hex: 0x151A28), in: RoundedRectangle(cornerRadius: isDrawer ? 15 : 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: isDrawer ? 15 : 18, style: .continuous)
-                .stroke(
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.14), Color.white.opacity(0.05)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 0.75
+    }
+
+    // ── 底部会话双胶囊（2 等分中缝精确对齐上方 4 列中轴线，物理隔离危险断开操作） ──
+
+    private var sessionFooterActions: some View {
+        HStack(spacing: isDrawer ? DesignTokens.Spacing.sm : 10) {
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                actions.minimize()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "rectangle.portrait.and.arrow.forward")
+                        .font(.system(size: 13.5, weight: .semibold))
+                    Text(L.t("menu_minimize"))
+                        .font(.system(size: 13.5, weight: .semibold))
+                }
+                .foregroundStyle(Theme.text)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(DesignTokens.Surface.card, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.md, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: DesignTokens.Radius.md, style: .continuous)
+                        .stroke(DesignTokens.Stroke.hairline, lineWidth: 0.65)
                 )
-        )
+            }
+            .buttonStyle(TactileButtonStyle(scale: 0.96))
+
+            Button {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                actions.disconnect()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 13.5, weight: .semibold))
+                    Text(L.t("disconnect"))
+                        .font(.system(size: 13.5, weight: .semibold))
+                }
+                .foregroundStyle(Theme.bad)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(Theme.bad.opacity(0.12), in: RoundedRectangle(cornerRadius: DesignTokens.Radius.md, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: DesignTokens.Radius.md, style: .continuous)
+                        .stroke(Theme.bad.opacity(0.28), lineWidth: 0.65)
+                )
+            }
+            .buttonStyle(TactileButtonStyle(scale: 0.96))
+        }
     }
 
     private func row(_ icon: String, _ title: String, value: String? = nil) -> some View {
-        HStack(spacing: isDrawer ? 11 : 14) {
+        HStack(spacing: DesignTokens.Layout.rowIconGap) {
             ZStack {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                RoundedRectangle(cornerRadius: 7.5, style: .continuous)
                     .fill(Theme.c3.opacity(0.13))
-                    .frame(width: isDrawer ? 26 : 30, height: isDrawer ? 26 : 30)
+                    .frame(width: DesignTokens.Layout.rowIconBox, height: DesignTokens.Layout.rowIconBox)
                 Image(systemName: icon)
-                    .font(.system(size: isDrawer ? 13 : 15, weight: .semibold))
+                    .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(Theme.c3)
             }
             Text(title)
-                .font(isDrawer ? .subheadline.weight(.medium) : .body)
+                .font(.system(size: 14.5, weight: .medium))
                 .foregroundStyle(Theme.text)
             Spacer()
-            if let value { Text(value).foregroundStyle(Theme.sub).font(isDrawer ? .caption : .subheadline) }
-            Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(Theme.faint)
+            if let value {
+                Text(value)
+                    .foregroundStyle(Theme.sub)
+                    .font(.system(size: 13, weight: .regular))
+            }
+            Image(systemName: "chevron.right")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(Theme.faint)
         }
-        .padding(.horizontal, isDrawer ? 12 : 16)
-        .frame(minHeight: isDrawer ? 45 : 52)
+        .padding(.horizontal, DesignTokens.Layout.rowHorizontalPadding)
+        .frame(minHeight: isDrawer ? 46 : 50)
         .contentShape(Rectangle())
     }
 }
 
-private struct DrawerCloseToolbar: ViewModifier {
-    let close: (() -> Void)?
-    func body(content: Content) -> some View {
-        content.toolbar {
-            if let close {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        close()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Color.white.opacity(0.85))
-                    }
-                    .accessibilityLabel(L.t("close"))
-                }
-            }
-        }
-    }
-}
-
-private extension View {
-    func drawerCloseButton(_ close: (() -> Void)?) -> some View {
-        modifier(DrawerCloseToolbar(close: close))
-    }
-}
-
-/// 统一的二级页面容器：自定义零跳变顶部栏（彻底避免系统 NavigationBar 从 hidden→visible 时的位置跳变）+ 绝对居中对称卡片
-private struct SubpageShell<Content: View>: View {
-    let title: String
-    let close: (() -> Void)?
-    @ViewBuilder let content: Content
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        VStack(spacing: 0) {
-            // 固定高度自定义顶栏：与一级页面同样隐藏系统 NavigationBar，推入动画从第 1 帧就像素锁死，绝不跳变
-            HStack(spacing: 10) {
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    dismiss()
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(Color.white.opacity(0.88))
-                        .frame(width: 30, height: 30)
-                        .background(Color.white.opacity(0.09), in: Circle())
-                        .overlay(Circle().stroke(Color.white.opacity(0.12), lineWidth: 0.7))
-                }
-                .buttonStyle(TactileButtonStyle(scale: 0.9))
-
-                Spacer(minLength: 4)
-
-                Text(title)
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(Theme.text)
-                    .lineLimit(1)
-
-                Spacer(minLength: 4)
-
-                if let close {
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        close()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 11.5, weight: .bold))
-                            .foregroundStyle(Color.white.opacity(0.75))
-                            .frame(width: 30, height: 30)
-                            .background(Color.white.opacity(0.09), in: Circle())
-                            .overlay(Circle().stroke(Color.white.opacity(0.12), lineWidth: 0.7))
-                    }
-                    .buttonStyle(TactileButtonStyle(scale: 0.9))
-                    .accessibilityLabel(L.t("close"))
-                } else {
-                    Color.clear.frame(width: 30, height: 30)
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
-            .padding(.bottom, 10)
-
-            ScrollView(showsIndicators: false) {
-                VStack(spacing: 14) {
-                    content
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 16)
-                .padding(.top, 4)
-                .padding(.bottom, 22)
-            }
-            .contentMargins(.horizontal, 0, for: .scrollContent)
-            .ignoresSafeArea(.container, edges: .horizontal)
-        }
-        .background(
-            ZStack(alignment: .topTrailing) {
-                Theme.bg.ignoresSafeArea()
-                RadialGradient(
-                    colors: [Theme.c1.opacity(0.12), Theme.c3.opacity(0.05), .clear],
-                    center: .topTrailing,
-                    startRadius: 10,
-                    endRadius: 240
-                )
-                .ignoresSafeArea()
-            }
-        )
-        .toolbar(.hidden, for: .navigationBar)
-        .navigationBarBackButtonHidden(true)
-        .preferredColorScheme(.dark)
-    }
-}
-
-/// 统一的二级页面曜石居中卡片
-private struct SubpageCard<Content: View>: View {
-    var title: String? = nil
-    var footer: String? = nil
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if let title {
-                Text(title)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Theme.sub)
-                    .padding(.horizontal, 6)
-            }
-            VStack(spacing: 0) {
-                content
-            }
-            .frame(maxWidth: .infinity)
-            .background(Color(hex: 0x151A28), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 15, style: .continuous)
-                    .stroke(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.14), Color.white.opacity(0.05)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.75
-                    )
-            )
-            if let footer, !footer.isEmpty {
-                Text(footer)
-                    .font(.caption2)
-                    .foregroundStyle(Theme.faint)
-                    .padding(.horizontal, 6)
-                    .padding(.top, 2)
-            }
-        }
-        .frame(maxWidth: .infinity)
-    }
-}
+private typealias SubpageShell<Content: View> = ObsidianSubpageShell<Content>
+private typealias SubpageCard<Content: View> = ObsidianCard<Content>
 
 private var subpageDivider: some View {
     Divider().overlay(Color.white.opacity(0.07)).padding(.leading, 14)
@@ -519,6 +487,7 @@ private var subpageDivider: some View {
 struct ShortcutsPage: View {
     let session: RemoteSession
     var close: (() -> Void)? = nil
+    var isDrawer: Bool = true
     @Environment(\.dismiss) private var dismiss
 
     private var combos: [(String, [String])] {
@@ -541,7 +510,7 @@ struct ShortcutsPage: View {
     }
 
     var body: some View {
-        SubpageShell(title: L.t("menu_shortcuts"), close: close) {
+        SubpageShell(title: L.t("menu_shortcuts"), close: close, isDrawer: isDrawer) {
             if let actions = session.hello?.actions, !actions.isEmpty {
                 SubpageCard {
                     ForEach(Array(actions.enumerated()), id: \.element) { idx, a in
@@ -603,9 +572,10 @@ struct QualityPage: View {
     let app: AppModel
     let session: RemoteSession
     var close: (() -> Void)? = nil
+    var isDrawer: Bool = true
 
     var body: some View {
-        SubpageShell(title: L.t("menu_quality"), close: close) {
+        SubpageShell(title: L.t("menu_quality"), close: close, isDrawer: isDrawer) {
             SubpageCard {
                 ForEach(Array(Preset.allCases.enumerated()), id: \.element.id) { idx, p in
                     if idx > 0 { subpageDivider }
@@ -707,10 +677,11 @@ struct ClipboardPage: View {
     let app: AppModel
     let session: RemoteSession
     var close: (() -> Void)? = nil
+    var isDrawer: Bool = true
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        SubpageShell(title: L.t("menu_clipboard"), close: close) {
+        SubpageShell(title: L.t("menu_clipboard"), close: close, isDrawer: isDrawer) {
             SubpageCard {
                 Button { send(type: false) } label: { item("doc.on.clipboard", "clipboard_send", "clipboard_send_desc") }
                     .buttonStyle(TactileButtonStyle(scale: 0.98))
@@ -760,9 +731,10 @@ struct ClipboardPage: View {
 struct DisplaysPage: View {
     let session: RemoteSession
     var close: (() -> Void)? = nil
+    var isDrawer: Bool = true
 
     var body: some View {
-        SubpageShell(title: L.t("menu_displays"), close: close) {
+        SubpageShell(title: L.t("menu_displays"), close: close, isDrawer: isDrawer) {
             SubpageCard {
                 ForEach(Array(session.orderedDisplays.enumerated()), id: \.element.id) { order, d in
                     if order > 0 { subpageDivider }
@@ -802,9 +774,10 @@ struct DisplaysPage: View {
 struct PrivacyPage: View {
     let session: RemoteSession
     var close: (() -> Void)? = nil
+    var isDrawer: Bool = true
 
     var body: some View {
-        SubpageShell(title: L.t("privacy_toggle"), close: close) {
+        SubpageShell(title: L.t("privacy_toggle"), close: close, isDrawer: isDrawer) {
             if let s = session.privacyState {
                 SubpageCard(footer: s.usable ? L.t("privacy_note") : nil) {
                     Toggle(isOn: Binding(get: { session.privacyState?.active ?? false }, set: { session.setPrivacy($0) })) {
@@ -853,11 +826,23 @@ struct PrivacyPage: View {
 struct BatteryAwakePage: View {
     let session: RemoteSession
     var close: (() -> Void)? = nil
+    var isDrawer: Bool = true
+
+    private func thermalInfo(_ level: Int?) -> (label: String, color: Color) {
+        switch level {
+        case 0: return (L.t("thermal_nominal"), DesignTokens.Semantic.thermalNominal)
+        case 1: return (L.t("thermal_fair"), DesignTokens.Semantic.thermalFair)
+        case 2: return (L.t("thermal_serious"), DesignTokens.Semantic.thermalSerious)
+        case 3: return (L.t("thermal_critical"), DesignTokens.Semantic.thermalCritical)
+        default: return (L.t("thermal_unknown"), Theme.sub)
+        }
+    }
 
     var body: some View {
-        SubpageShell(title: L.t("battery_awake_title"), close: close) {
+        SubpageShell(title: L.t("battery_awake_title"), close: close, isDrawer: isDrawer) {
             if let b = session.batteryAwake {
-                SubpageCard(footer: L.t("battery_awake_note")) {
+                let t = thermalInfo(b.thermalLevel)
+                ObsidianCard(footer: L.t("battery_awake_note")) {
                     VStack(spacing: 0) {
                         HStack(spacing: 8) {
                             Image(systemName: b.onAc ? "bolt.fill" : "battery.75")
@@ -872,12 +857,20 @@ struct BatteryAwakePage: View {
                                     .foregroundStyle(pct <= 20 ? Theme.warn : Theme.c3)
                             }
                             Spacer()
-                            Text(b.on ? "SleepDisabled = 1" : "SleepDisabled = 0")
-                                .font(.system(size: 10, weight: .medium, design: .monospaced))
-                                .foregroundStyle(Theme.faint)
+                            if let cpu = b.cpuPct {
+                                Text("CPU \(cpu)%")
+                                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(Theme.sub)
+                            }
+                            Text(t.label)
+                                .font(.system(size: 10.5, weight: .bold))
+                                .foregroundStyle(t.color)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2.5)
+                                .background(t.color.opacity(0.14), in: Capsule())
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
+                        .padding(.horizontal, DesignTokens.Layout.rowHorizontalPadding)
+                        .padding(.vertical, 11)
 
                         subpageDivider
 
@@ -899,12 +892,12 @@ struct BatteryAwakePage: View {
                             }
                         }
                         .tint(Theme.c2)
-                        .padding(.horizontal, 14)
+                        .padding(.horizontal, DesignTokens.Layout.rowHorizontalPadding)
                         .padding(.vertical, 13)
                     }
                 }
             } else {
-                SubpageCard {
+                ObsidianCard {
                     Text(L.t("session_reconnecting"))
                         .font(.subheadline)
                         .foregroundStyle(Theme.sub)
@@ -923,6 +916,7 @@ struct GamePage: View {
     let session: RemoteSession
     let edit: (GameLayout) -> Void
     var close: (() -> Void)? = nil
+    var isDrawer: Bool = true
     @State private var newSheet = false
     @State private var renaming: GameLayout?
     @State private var name = ""
@@ -931,7 +925,7 @@ struct GamePage: View {
     private var store: GameStore { app.games }
 
     var body: some View {
-        SubpageShell(title: L.t("menu_game"), close: close) {
+        SubpageShell(title: L.t("menu_game"), close: close, isDrawer: isDrawer) {
             SubpageCard(footer: L.t("game_tip")) {
                 Toggle(isOn: Binding(get: { store.pref(session.code).enabled }, set: { store.setEnabled(session.code, $0) })) {
                     VStack(alignment: .leading, spacing: 2) {
